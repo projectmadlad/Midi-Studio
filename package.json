@@ -1,0 +1,88 @@
+{
+  "name": "midi-studio",
+  "displayName": "MIDI Studio",
+  "description": "Visualize, play, and edit .mid and .midi files right inside VS Code and Cursor with a piano roll, velocity lane, and built-in multi-timbral Web Audio synth.",
+  "version": "0.1.0",
+  "publisher": "projectmadlad",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/projectmadlad/Midi-Studio.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "midi",
+    "mid",
+    "piano roll",
+    "synthesizer",
+    "audio",
+    "music",
+    "daw",
+    "editor",
+    "visualizer"
+  ],
+  "activationEvents": [
+    "onCustomEditor:midiStudio.editor",
+    "onCommand:midiStudio.createNew"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "midiStudio.editor",
+        "displayName": "MIDI Studio",
+        "selector": [
+          {
+            "filenamePattern": "*.mid"
+          },
+          {
+            "filenamePattern": "*.midi"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "midiStudio.createNew",
+        "title": "MIDI Studio: Create New MIDI File"
+      },
+      {
+        "command": "midiStudio.openInStudio",
+        "title": "Open in MIDI Studio"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "midiStudio.openInStudio",
+          "when": "resourceExtname == .mid || resourceExtname == .midi",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "node --test dist/tests/*.test.js",
+    "build:tests": "node esbuild.mjs --tests",
+    "check": "npm run typecheck && npm run build && npm run build:tests && npm test",
+    "generate-samples": "node scripts/generate-samples.mjs",
+    "package": "node esbuild.mjs --production && npx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}
