@@ -1,4 +1,7 @@
+import { PitchBendPoint } from '../shared/audioUtils';
 import { getVoiceFamily, midiToFrequency, SynthVoiceFamily } from '../shared/gmInstruments';
+
+export type { PitchBendPoint };
 
 interface ActiveVoice {
   stopAt: number;
@@ -6,7 +9,7 @@ interface ActiveVoice {
 }
 
 export class WebAudioSynth {
-  private ctx: AudioContext | null = null;
+  private ctx: BaseAudioContext | null = null;
   private masterGain: GainNode | null = null;
   private dryBus: GainNode | null = null;
   private reverbSend: GainNode | null = null;
@@ -16,51 +19,68 @@ export class WebAudioSynth {
   private activeVoices: ActiveVoice[] = [];
   private volume = 0.8;
   private readonly maxVoices = 64;
+  private readonly offlineMode: boolean;
 
-  public ensureContext(): AudioContext {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+  constructor(existingContext?: BaseAudioContext) {
+    this.offlineMode = Boolean(existingContext);
+    if (existingContext) {
+      this.initGraph(existingContext);
+    }
+  }
 
-      const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.value = -14;
-      compressor.knee.value = 18;
-      compressor.ratio.value = 4;
-      compressor.attack.value = 0.004;
-      compressor.release.value = 0.16;
+  private initGraph(ctx: BaseAudioContext): void {
+    this.ctx = ctx;
 
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.volume;
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -14;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.004;
+    compressor.release.value = 0.16;
 
-      this.analyser = this.ctx.createAnalyser();
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = this.volume;
+
+    this.dryBus = ctx.createGain();
+    this.dryBus.gain.value = 0.88;
+
+    this.reverbSend = ctx.createGain();
+    this.reverbSend.gain.value = 0.18;
+
+    const convolver = ctx.createConvolver();
+    convolver.buffer = this.createRoomImpulse(ctx, 1.15, 2.8);
+
+    this.dryBus.connect(compressor);
+    this.reverbSend.connect(convolver);
+    convolver.connect(compressor);
+    compressor.connect(this.masterGain);
+
+    if (!this.offlineMode) {
+      this.analyser = ctx.createAnalyser();
       this.analyser.fftSize = 256;
       this.meterData = new Float32Array(new ArrayBuffer(this.analyser.fftSize * 4));
-
-      this.dryBus = this.ctx.createGain();
-      this.dryBus.gain.value = 0.88;
-
-      this.reverbSend = this.ctx.createGain();
-      this.reverbSend.gain.value = 0.18;
-
-      const convolver = this.ctx.createConvolver();
-      convolver.buffer = this.createRoomImpulse(this.ctx, 1.15, 2.8);
-
-      this.dryBus.connect(compressor);
-      this.reverbSend.connect(convolver);
-      convolver.connect(compressor);
-
-      compressor.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
-      this.analyser.connect(this.ctx.destination);
-
-      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 1.5);
+      this.analyser.connect(ctx.destination);
+    } else {
+      this.masterGain.connect(ctx.destination);
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    this.noiseBuffer = this.createNoiseBuffer(ctx, 1.5);
+  }
+
+  public ensureContext(): BaseAudioContext {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.initGraph(new AudioCtx());
     }
 
-    return this.ctx;
+    if (!this.offlineMode && this.ctx && 'resume' in this.ctx && this.ctx.state === 'suspended') {
+      void (this.ctx as AudioContext).resume();
+    }
+
+    return this.ctx!;
   }
 
   public get currentTime(): number {
@@ -70,7 +90,11 @@ export class WebAudioSynth {
   public setVolume(vol: number): void {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
+      if (this.offlineMode) {
+        this.masterGain.gain.value = this.volume;
+      } else {
+        this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
+      }
     }
   }
 
@@ -104,10 +128,36 @@ export class WebAudioSynth {
     this.activeVoices = [];
   }
 
-  public previewNote(midi: number, program: number, isDrum: boolean, velocity = 96, duration = 0.35): void {
+  public previewNote(
+    midi: number,
+    program: number,
+    isDrum: boolean,
+    velocity = 96,
+    duration = 0.35
+  ): void {
     const ctx = this.ensureContext();
     const start = ctx.currentTime + 0.005;
     this.scheduleNote(midi, velocity, start, duration, program, isDrum, 0.85);
+  }
+
+  public scheduleMetronomeClick(startTime: number, isDownbeat: boolean): void {
+    const ctx = this.ensureContext();
+    if (!this.dryBus) return;
+    const start = this.offlineMode ? Math.max(0, startTime) : Math.max(ctx.currentTime + 0.002, startTime);
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(isDownbeat ? 1560 : 1040, start);
+    osc.frequency.exponentialRampToValueAtTime(isDownbeat ? 1100 : 780, start + 0.03);
+    g.gain.setValueAtTime(isDownbeat ? 0.24 : 0.14, start);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + 0.042);
+    osc.connect(g);
+    g.connect(this.dryBus);
+    osc.start(start);
+    osc.stop(start + 0.05);
+    if (!this.offlineMode) {
+      this.registerSimpleVoice(g, [osc], start + 0.05);
+    }
   }
 
   public scheduleNote(
@@ -117,23 +167,25 @@ export class WebAudioSynth {
     durationSec: number,
     program: number,
     isDrum: boolean,
-    trackVolume = 0.85
+    trackVolume = 0.85,
+    pitchBends?: PitchBendPoint[]
   ): void {
     const ctx = this.ensureContext();
     if (!this.dryBus || !this.reverbSend) return;
 
     const now = ctx.currentTime;
-    const start = Math.max(now + 0.002, startTime);
+    const start = this.offlineMode ? Math.max(0, startTime) : Math.max(now + 0.002, startTime);
     const dur = Math.max(0.03, durationSec);
     const velNorm = Math.max(0.05, Math.min(1, velocity / 127));
     const gainScale = velNorm * Math.max(0, Math.min(1, trackVolume));
     if (gainScale <= 0.001) return;
 
-    // Prune finished voices & steal oldest if over cap
-    this.activeVoices = this.activeVoices.filter((v) => v.stopAt > now);
-    while (this.activeVoices.length >= this.maxVoices) {
-      const oldest = this.activeVoices.shift();
-      oldest?.kill(now);
+    if (!this.offlineMode) {
+      this.activeVoices = this.activeVoices.filter((v) => v.stopAt > now);
+      while (this.activeVoices.length >= this.maxVoices) {
+        const oldest = this.activeVoices.shift();
+        oldest?.kill(now);
+      }
     }
 
     const family = getVoiceFamily(program, isDrum);
@@ -142,23 +194,24 @@ export class WebAudioSynth {
       return;
     }
 
-    this.triggerMelodic(ctx, family, midi, start, dur, gainScale);
+    this.triggerMelodic(ctx, family, midi, start, dur, gainScale, pitchBends);
   }
 
   private triggerMelodic(
-    ctx: AudioContext,
+    ctx: BaseAudioContext,
     family: Exclude<SynthVoiceFamily, 'drum'>,
     midi: number,
     start: number,
     dur: number,
-    gainScale: number
+    gainScale: number,
+    pitchBends?: PitchBendPoint[]
   ): void {
     const freq = midiToFrequency(midi);
     const voiceGain = ctx.createGain();
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
 
-    const oscs: OscillatorNode[] = [];
+    const oscs: Array<{ osc: OscillatorNode; baseDetune: number }> = [];
     let attack = 0.008;
     let decay = 0.25;
     let sustain = 0.5;
@@ -174,7 +227,10 @@ export class WebAudioSynth {
         release = 0.35;
         peakGain = 0.28 * gainScale;
         filter.frequency.setValueAtTime(Math.min(12000, freq * (3.5 + gainScale * 5)), start);
-        filter.frequency.exponentialRampToValueAtTime(Math.max(400, freq * 2.1), start + Math.min(dur + 0.3, 0.7));
+        filter.frequency.exponentialRampToValueAtTime(
+          Math.max(400, freq * 2.1),
+          start + Math.min(dur + 0.3, 0.7)
+        );
         filter.Q.value = 0.9;
 
         const o1 = ctx.createOscillator();
@@ -190,7 +246,7 @@ export class WebAudioSynth {
         o1.connect(filter);
         o2.connect(o2Gain);
         o2Gain.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 2.5 });
         break;
       }
 
@@ -225,7 +281,11 @@ export class WebAudioSynth {
         carrier.connect(filter);
         body.connect(bodyGain);
         bodyGain.connect(filter);
-        oscs.push(carrier, mod, body);
+        oscs.push(
+          { osc: carrier, baseDetune: 0 },
+          { osc: mod, baseDetune: 0 },
+          { osc: body, baseDetune: 0 }
+        );
         break;
       }
 
@@ -251,7 +311,7 @@ export class WebAudioSynth {
         o1.connect(filter);
         o2.connect(o2Gain);
         o2Gain.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 0 });
         break;
       }
 
@@ -273,7 +333,7 @@ export class WebAudioSynth {
           g.gain.value = weights[idx];
           o.connect(g);
           g.connect(filter);
-          oscs.push(o);
+          oscs.push({ osc: o, baseDetune: 0 });
         });
         break;
       }
@@ -301,7 +361,7 @@ export class WebAudioSynth {
         o1.connect(filter);
         o2.connect(o2Gain);
         o2Gain.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 0 });
         break;
       }
 
@@ -328,7 +388,7 @@ export class WebAudioSynth {
         sub.connect(filter);
         saw.connect(sawGain);
         sawGain.connect(filter);
-        oscs.push(sub, saw);
+        oscs.push({ osc: sub, baseDetune: 0 }, { osc: saw, baseDetune: 0 });
         break;
       }
 
@@ -354,7 +414,7 @@ export class WebAudioSynth {
 
         o1.connect(filter);
         o2.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: -7 }, { osc: o2, baseDetune: 7 });
         break;
       }
 
@@ -379,7 +439,7 @@ export class WebAudioSynth {
 
         o1.connect(filter);
         o2.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 4 });
         break;
       }
 
@@ -391,13 +451,16 @@ export class WebAudioSynth {
         release = 0.16;
         peakGain = 0.22 * gainScale;
         reverbMix = 0.28;
-        filter.frequency.setValueAtTime(Math.min(6000, freq * (family === 'pipe' ? 3 : 4.2)), start);
+        filter.frequency.setValueAtTime(
+          Math.min(6000, freq * (family === 'pipe' ? 3 : 4.2)),
+          start
+        );
 
         const o1 = ctx.createOscillator();
         o1.type = family === 'pipe' ? 'triangle' : 'square';
         o1.frequency.setValueAtTime(freq, start);
         o1.connect(filter);
-        oscs.push(o1);
+        oscs.push({ osc: o1, baseDetune: 0 });
         break;
       }
 
@@ -426,7 +489,7 @@ export class WebAudioSynth {
         o1.connect(filter);
         o2.connect(o2Gain);
         o2Gain.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: -5 }, { osc: o2, baseDetune: 5 });
         break;
       }
 
@@ -454,15 +517,30 @@ export class WebAudioSynth {
         o1.connect(filter);
         o2.connect(o2Gain);
         o2Gain.connect(filter);
-        oscs.push(o1, o2);
+        oscs.push({ osc: o1, baseDetune: -8 }, { osc: o2, baseDetune: 8 });
         break;
+      }
+    }
+
+    // Apply Pitch Bend automation curves (in cents) to every oscillator
+    if (pitchBends && pitchBends.length > 0) {
+      for (const { osc, baseDetune } of oscs) {
+        let initialized = false;
+        for (const pt of pitchBends) {
+          const t = Math.max(start, pt.time);
+          if (!initialized) {
+            osc.detune.setValueAtTime(baseDetune + pt.cents, t);
+            initialized = true;
+          } else {
+            osc.detune.linearRampToValueAtTime(baseDetune + pt.cents, t);
+          }
+        }
       }
     }
 
     const noteEnd = start + dur;
     const stopAt = noteEnd + release + 0.04;
 
-    // Click-free ADSR envelope
     voiceGain.gain.setValueAtTime(0.0001, start);
     voiceGain.gain.linearRampToValueAtTime(peakGain, start + attack);
     const sustainLevel = Math.max(0.0001, peakGain * sustain);
@@ -478,33 +556,34 @@ export class WebAudioSynth {
     voiceGain.connect(revGain);
     revGain.connect(this.reverbSend!);
 
-    for (const o of oscs) {
-      o.start(start);
-      o.stop(stopAt);
+    for (const { osc } of oscs) {
+      osc.start(start);
+      osc.stop(stopAt);
     }
 
-    this.activeVoices.push({
-      stopAt,
-      kill: (now) => {
-        voiceGain.gain.cancelScheduledValues(now);
-        voiceGain.gain.setValueAtTime(Math.max(0.0001, voiceGain.gain.value), now);
-        voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
-        for (const o of oscs) {
-          try {
-            o.stop(now + 0.03);
-          } catch {
-            // already stopped
+    if (!this.offlineMode) {
+      this.activeVoices.push({
+        stopAt,
+        kill: (now) => {
+          voiceGain.gain.cancelScheduledValues(now);
+          voiceGain.gain.setValueAtTime(Math.max(0.0001, voiceGain.gain.value), now);
+          voiceGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.025);
+          for (const { osc } of oscs) {
+            try {
+              osc.stop(now + 0.03);
+            } catch {
+              // already stopped
+            }
           }
-        }
-      },
-    });
+        },
+      });
+    }
   }
 
-  private triggerDrum(ctx: AudioContext, midi: number, start: number, gainScale: number): void {
+  private triggerDrum(ctx: BaseAudioContext, midi: number, start: number, gainScale: number): void {
     const out = this.dryBus!;
     const rev = this.reverbSend!;
 
-    // Kick (35, 36)
     if (midi === 35 || midi === 36) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -517,11 +596,10 @@ export class WebAudioSynth {
       g.connect(out);
       osc.start(start);
       osc.stop(start + 0.26);
-      this.registerSimpleVoice(g, [osc], start + 0.26);
+      if (!this.offlineMode) this.registerSimpleVoice(g, [osc], start + 0.26);
       return;
     }
 
-    // Snare (38, 40)
     if (midi === 38 || midi === 40) {
       const body = ctx.createOscillator();
       const bodyGain = ctx.createGain();
@@ -550,11 +628,10 @@ export class WebAudioSynth {
       noise.start(start);
       noise.stop(start + 0.21);
 
-      this.registerSimpleVoice(nGain, [body, noise], start + 0.21);
+      if (!this.offlineMode) this.registerSimpleVoice(nGain, [body, noise], start + 0.21);
       return;
     }
 
-    // Hand Clap (39)
     if (midi === 39) {
       const g = ctx.createGain();
       const bp = ctx.createBiquadFilter();
@@ -576,11 +653,10 @@ export class WebAudioSynth {
       g.connect(rev);
       noise.start(start);
       noise.stop(start + 0.24);
-      this.registerSimpleVoice(g, [noise], start + 0.24);
+      if (!this.offlineMode) this.registerSimpleVoice(g, [noise], start + 0.24);
       return;
     }
 
-    // Closed / Pedal Hi-Hat (42, 44) & Open Hi-Hat (46)
     if (midi === 42 || midi === 44 || midi === 46) {
       const isOpen = midi === 46;
       const decay = isOpen ? 0.32 : 0.055;
@@ -597,11 +673,10 @@ export class WebAudioSynth {
       g.connect(out);
       noise.start(start);
       noise.stop(start + decay + 0.02);
-      this.registerSimpleVoice(g, [noise], start + decay + 0.02);
+      if (!this.offlineMode) this.registerSimpleVoice(g, [noise], start + decay + 0.02);
       return;
     }
 
-    // Cymbals (49, 51, 52, 53, 55, 57, 59)
     if ([49, 51, 52, 53, 55, 57, 59].includes(midi)) {
       const isRide = midi === 51 || midi === 53 || midi === 59;
       const decay = isRide ? 0.55 : 0.95;
@@ -619,11 +694,10 @@ export class WebAudioSynth {
       g.connect(rev);
       noise.start(start);
       noise.stop(start + decay + 0.03);
-      this.registerSimpleVoice(g, [noise], start + decay + 0.03);
+      if (!this.offlineMode) this.registerSimpleVoice(g, [noise], start + decay + 0.03);
       return;
     }
 
-    // Toms (41, 43, 45, 47, 48, 50)
     const tomFreqs: Record<number, number> = {
       41: 85,
       43: 100,
@@ -645,15 +719,14 @@ export class WebAudioSynth {
       g.connect(out);
       osc.start(start);
       osc.stop(start + 0.3);
-      this.registerSimpleVoice(g, [osc], start + 0.3);
+      if (!this.offlineMode) this.registerSimpleVoice(g, [osc], start + 0.3);
       return;
     }
 
-    // Rimshot / Cowbell / Perc fallback
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = midi === 56 ? 'square' : 'triangle';
-    const f = 320 + ((midi % 24) * 38);
+    const f = 320 + (midi % 24) * 38;
     osc.frequency.setValueAtTime(f, start);
     g.gain.setValueAtTime(0.24 * gainScale, start);
     g.gain.exponentialRampToValueAtTime(0.0001, start + 0.09);
@@ -661,7 +734,7 @@ export class WebAudioSynth {
     g.connect(out);
     osc.start(start);
     osc.stop(start + 0.11);
-    this.registerSimpleVoice(g, [osc], start + 0.11);
+    if (!this.offlineMode) this.registerSimpleVoice(g, [osc], start + 0.11);
   }
 
   private registerSimpleVoice(
@@ -686,7 +759,7 @@ export class WebAudioSynth {
     });
   }
 
-  private createNoiseBuffer(ctx: AudioContext, seconds: number): AudioBuffer {
+  private createNoiseBuffer(ctx: BaseAudioContext, seconds: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * seconds);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -696,7 +769,7 @@ export class WebAudioSynth {
     return buffer;
   }
 
-  private createRoomImpulse(ctx: AudioContext, durationSec: number, decay: number): AudioBuffer {
+  private createRoomImpulse(ctx: BaseAudioContext, durationSec: number, decay: number): AudioBuffer {
     const length = Math.floor(ctx.sampleRate * durationSec);
     const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {

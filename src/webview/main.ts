@@ -9,9 +9,11 @@ import {
   WebviewToHostMessage,
 } from '../shared/types';
 import { ICONS } from './icons';
-import { EditorTool, PianoRollView } from './pianoRoll';
+import { MidiInspectorView } from './inspector';
+import { ControllerLaneMode, EditorTool, PianoRollView } from './pianoRoll';
 import { MidiPlayer } from './player';
 import { WebAudioSynth } from './synth';
+import { renderSongToWavBase64 } from './wavExporter';
 
 interface VsCodeApi {
   postMessage(message: WebviewToHostMessage): void;
@@ -21,33 +23,48 @@ declare function acquireVsCodeApi(): VsCodeApi;
 
 const vscode = acquireVsCodeApi();
 
+const LANE_HINTS: Record<ControllerLaneMode, string> = {
+  velocity: 'Drag across stems to shape note dynamics',
+  sustain: 'Drag high (ON) or low (OFF) to paint Sustain CC64 · Double-click to remove',
+  pitchbend: 'Drag to draw ±2st Pitch Bend curve · Double-click to remove',
+};
+
 class MidiStudioApp {
   private song: MidiSong | null = null;
   private fileName = 'Untitled.mid';
   private isDirty = false;
   private activeTrackId: string | null = null;
+  private toastTimer: number | null = null;
 
   private readonly synth = new WebAudioSynth();
   private readonly player = new MidiPlayer(this.synth);
   private pianoRoll!: PianoRollView;
+  private inspector!: MidiInspectorView;
 
   private btnPlay!: HTMLButtonElement;
   private btnLoop!: HTMLButtonElement;
+  private btnMetronome!: HTMLButtonElement;
   private btnSave!: HTMLButtonElement;
+  private btnExportWav!: HTMLButtonElement;
   private btnFollow!: HTMLButtonElement;
+  private btnInspector!: HTMLButtonElement;
   private btnToolSelect!: HTMLButtonElement;
   private btnToolDraw!: HTMLButtonElement;
   private lcdBarBeat!: HTMLElement;
   private lcdTime!: HTMLElement;
   private bpmInput!: HTMLInputElement;
   private speedSelect!: HTMLSelectElement;
+  private transposeSelect!: HTMLSelectElement;
   private snapSelect!: HTMLSelectElement;
   private ledSegments: HTMLElement[] = [];
   private trackSidebar!: HTMLElement;
   private trackListEl!: HTMLElement;
   private sidebarCountEl!: HTMLElement;
   private velocityPanel!: HTMLElement;
+  private laneHintEl!: HTMLElement;
+  private laneTabButtons: HTMLButtonElement[] = [];
   private emptyHintEl!: HTMLElement;
+  private toastEl!: HTMLElement;
   private statusFileEl!: HTMLElement;
   private statusMetaEl!: HTMLElement;
   private statusCursorEl!: HTMLElement;
@@ -66,7 +83,12 @@ class MidiStudioApp {
 
   private mountShell(): void {
     const root = document.getElementById('app')!;
-    const ledMarkup = Array.from({ length: 12 }, () => '<span class="led-seg"></span>').join('');
+    const ledMarkup = Array.from({ length: 10 }, () => '<span class="led-seg"></span>').join('');
+    const transposeOpts = Array.from({ length: 25 }, (_, i) => {
+      const val = i - 12;
+      const label = val === 0 ? '0 st' : val > 0 ? `+${val} st` : `${val} st`;
+      return `<option value="${val}"${val === 0 ? ' selected' : ''}>${label}</option>`;
+    }).join('');
 
     root.innerHTML = `
       <div class="studio-shell">
@@ -79,6 +101,7 @@ class MidiStudioApp {
             <button id="btn-play" class="btn btn-play" aria-label="Play or pause" title="Play / Pause (Space)">${ICONS.play}</button>
             <button id="btn-stop" class="btn btn-icon" aria-label="Stop and rewind" title="Stop & Rewind (Enter)">${ICONS.stop}</button>
             <button id="btn-loop" class="btn btn-icon" aria-label="Toggle loop" title="Toggle Loop (L) — Drag top of ruler to set range">${ICONS.loop}</button>
+            <button id="btn-metronome" class="btn btn-icon" aria-label="Toggle metronome" title="Toggle Metronome Click (M)">${ICONS.metronome}</button>
           </div>
 
           <div class="lcd-display" aria-label="Playback position and tempo">
@@ -97,17 +120,17 @@ class MidiStudioApp {
           </div>
 
           <div class="transport-group">
-            <label class="field-inline" title="Playback Speed Multiplier">
-              <span class="btn-label-hide-sm">Speed</span>
-              <select id="speed-select" class="select-control" aria-label="Playback speed">
-                <option value="0.5">0.5×</option>
-                <option value="0.75">0.75×</option>
-                <option value="1" selected>1.0×</option>
-                <option value="1.25">1.25×</option>
-                <option value="1.5">1.5×</option>
-                <option value="2">2.0×</option>
-              </select>
-            </label>
+            <select id="speed-select" class="select-control" aria-label="Playback speed" title="Playback Speed Multiplier">
+              <option value="0.5">0.5×</option>
+              <option value="0.75">0.75×</option>
+              <option value="1" selected>1.0×</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2.0×</option>
+            </select>
+            <select id="transpose-select" class="select-control" aria-label="Global transpose" title="Global Playback Transpose (melodic tracks)">
+              ${transposeOpts}
+            </select>
           </div>
 
           <div class="transport-divider"></div>
@@ -117,16 +140,14 @@ class MidiStudioApp {
               <button id="tool-select" class="active" title="Select / Move / Resize (V)">${ICONS.cursor}<span class="btn-label-hide-sm">Select</span></button>
               <button id="tool-draw" title="Draw Notes (B)">${ICONS.pencil}<span class="btn-label-hide-sm">Draw</span></button>
             </div>
-            <label class="field-inline" title="Grid Snap Quantization">
-              <span class="btn-label-hide-sm">Snap</span>
-              <select id="snap-select" class="select-control" aria-label="Grid snap">
-                <option value="1">1/4</option>
-                <option value="0.5">1/8</option>
-                <option value="0.25" selected>1/16</option>
-                <option value="0.125">1/32</option>
-                <option value="0">Off</option>
-              </select>
-            </label>
+            <select id="snap-select" class="select-control" aria-label="Grid snap" title="Grid Snap Quantization">
+              <option value="1">1/4</option>
+              <option value="0.5">1/8</option>
+              <option value="0.25" selected>1/16</option>
+              <option value="0.125">1/32</option>
+              <option value="0">Off</option>
+            </select>
+            <button id="btn-quantize" class="btn btn-ghost" aria-label="Quantize notes" title="Quantize Selected Notes to Grid (Q)">${ICONS.quantize}<span class="btn-label-hide-md">Quantize</span></button>
           </div>
 
           <div class="transport-divider"></div>
@@ -134,8 +155,8 @@ class MidiStudioApp {
           <div class="transport-group">
             <button id="btn-zoom-out" class="btn btn-icon btn-ghost" aria-label="Zoom out" title="Zoom Out (Ctrl + Wheel)">${ICONS.zoomOut}</button>
             <button id="btn-zoom-in" class="btn btn-icon btn-ghost" aria-label="Zoom in" title="Zoom In (Ctrl + Wheel)">${ICONS.zoomIn}</button>
-            <button id="btn-fit" class="btn btn-ghost" aria-label="Fit song to view" title="Fit Song to View (F)">${ICONS.fit}<span class="btn-label-hide-sm">Fit</span></button>
-            <button id="btn-follow" class="btn active" aria-label="Auto-follow playhead" title="Auto-Follow Playhead">${ICONS.follow}<span class="btn-label-hide-sm">Follow</span></button>
+            <button id="btn-fit" class="btn btn-icon btn-ghost" aria-label="Fit song to view" title="Fit Song to View (F)">${ICONS.fit}</button>
+            <button id="btn-follow" class="btn btn-icon active" aria-label="Auto-follow playhead" title="Auto-Follow Playhead">${ICONS.follow}</button>
           </div>
 
           <div class="transport-divider"></div>
@@ -146,14 +167,18 @@ class MidiStudioApp {
             <button id="btn-save" class="btn btn-save" aria-label="Save MIDI file" title="Save MIDI File (Ctrl+S)">
               <span class="dirty-dot"></span>${ICONS.save}<span class="btn-label-hide-sm">Save</span>
             </button>
+            <button id="btn-export-wav" class="btn btn-ghost" aria-label="Export to WAV" title="Render & Export Offline WAV Audio">${ICONS.download}<span class="btn-label-hide-md">WAV</span></button>
           </div>
 
           <div class="transport-spacer"></div>
 
-          <div class="master-volume" title="Master Output Volume">
-            ${ICONS.volume}
-            <input id="master-vol" class="studio-slider volume-slider" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Master output volume" />
-            <div id="led-meter" class="led-meter" aria-hidden="true">${ledMarkup}</div>
+          <div class="transport-group">
+            <div class="master-volume" title="Master Output Volume">
+              ${ICONS.volume}
+              <input id="master-vol" class="studio-slider volume-slider" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Master output volume" />
+              <div id="led-meter" class="led-meter" aria-hidden="true">${ledMarkup}</div>
+            </div>
+            <button id="btn-inspector" class="btn btn-icon btn-ghost" aria-label="Toggle MIDI Inspector" title="Toggle MIDI Event Inspector (I)">${ICONS.inspector}</button>
           </div>
         </header>
 
@@ -180,21 +205,30 @@ class MidiStudioApp {
                 <strong>Empty MIDI canvas</strong>
                 <span>Double-click grid or press <kbd>B</kbd> to draw notes · <kbd>Space</kbd> to play</span>
               </div>
+              <div id="studio-toast" class="studio-toast" role="status" aria-live="polite"></div>
             </div>
 
-            <section id="velocity-panel" class="velocity-panel" aria-label="Velocity editor">
+            <section id="velocity-panel" class="velocity-panel" aria-label="Controller lane editor">
               <div id="velocity-header" class="velocity-header">
-                <span class="velocity-title-group">
-                  <span class="velocity-chevron">${ICONS.chevronDown}</span>
-                  <span class="velocity-title">Velocity</span>
-                </span>
-                <span class="velocity-hint">Drag across stems to shape note dynamics</span>
+                <div class="velocity-title-group">
+                  <button id="lane-collapse-btn" class="lane-collapse-btn" type="button" aria-label="Collapse controller lane">
+                    <span class="velocity-chevron">${ICONS.chevronDown}</span>
+                  </button>
+                  <div class="lane-tabs" role="tablist" aria-label="Controller lane">
+                    <button type="button" data-lane="velocity" class="active" role="tab">Velocity</button>
+                    <button type="button" data-lane="sustain" role="tab">Sustain (CC64)</button>
+                    <button type="button" data-lane="pitchbend" role="tab">Pitch Bend</button>
+                  </div>
+                </div>
+                <span id="lane-hint" class="velocity-hint">${LANE_HINTS.velocity}</span>
               </div>
               <div class="velocity-canvas-wrap">
                 <canvas id="velocity-canvas" class="velocity-canvas"></canvas>
               </div>
             </section>
           </main>
+
+          <aside id="inspector-sidebar" class="inspector-sidebar collapsed" aria-label="MIDI Event Inspector"></aside>
         </div>
 
         <footer class="status-bar">
@@ -203,7 +237,7 @@ class MidiStudioApp {
           <span id="status-cursor" class="status-item status-mono"></span>
           <span class="status-spacer"></span>
           <span class="status-hints">
-            <kbd>Space</kbd> Play · <kbd>Dbl-Click</kbd> Add/Remove · <kbd>Del</kbd> Delete · <kbd>↑/↓</kbd> Transpose · <kbd>Ctrl+D</kbd> Duplicate
+            <kbd>Space</kbd> Play · <kbd>Q</kbd> Quantize · <kbd>Ctrl+C/V</kbd> Copy/Paste · <kbd>Ctrl+D</kbd> Dup · <kbd>I</kbd> Inspector
           </span>
         </footer>
       </div>
@@ -211,21 +245,28 @@ class MidiStudioApp {
 
     this.btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
     this.btnLoop = document.getElementById('btn-loop') as HTMLButtonElement;
+    this.btnMetronome = document.getElementById('btn-metronome') as HTMLButtonElement;
     this.btnSave = document.getElementById('btn-save') as HTMLButtonElement;
+    this.btnExportWav = document.getElementById('btn-export-wav') as HTMLButtonElement;
     this.btnFollow = document.getElementById('btn-follow') as HTMLButtonElement;
+    this.btnInspector = document.getElementById('btn-inspector') as HTMLButtonElement;
     this.btnToolSelect = document.getElementById('tool-select') as HTMLButtonElement;
     this.btnToolDraw = document.getElementById('tool-draw') as HTMLButtonElement;
     this.lcdBarBeat = document.getElementById('lcd-barbeat')!;
     this.lcdTime = document.getElementById('lcd-time')!;
     this.bpmInput = document.getElementById('bpm-input') as HTMLInputElement;
     this.speedSelect = document.getElementById('speed-select') as HTMLSelectElement;
+    this.transposeSelect = document.getElementById('transpose-select') as HTMLSelectElement;
     this.snapSelect = document.getElementById('snap-select') as HTMLSelectElement;
     this.ledSegments = Array.from(document.querySelectorAll('#led-meter .led-seg'));
     this.trackSidebar = document.getElementById('track-sidebar')!;
     this.trackListEl = document.getElementById('track-list')!;
     this.sidebarCountEl = document.getElementById('sidebar-count')!;
     this.velocityPanel = document.getElementById('velocity-panel')!;
+    this.laneHintEl = document.getElementById('lane-hint')!;
+    this.laneTabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lane-tabs button'));
     this.emptyHintEl = document.getElementById('empty-hint')!;
+    this.toastEl = document.getElementById('studio-toast')!;
     this.statusFileEl = document.getElementById('status-file')!;
     this.statusMetaEl = document.getElementById('status-meta')!;
     this.statusCursorEl = document.getElementById('status-cursor')!;
@@ -259,15 +300,26 @@ class MidiStudioApp {
       },
     });
 
+    const inspectorContainer = document.getElementById('inspector-sidebar')!;
+    this.inspector = new MidiInspectorView(
+      inspectorContainer,
+      (tick) => this.player.seekTick(tick),
+      () => {
+        this.btnInspector.classList.remove('active');
+        setTimeout(() => this.pianoRoll.resize(), 180);
+      }
+    );
+
     this.player.onPlayStateChange = (playing) => {
       this.btnPlay.innerHTML = playing ? ICONS.pause : ICONS.play;
       this.btnPlay.classList.toggle('playing', playing);
     };
 
+    // Wire toolbar controls
     document.getElementById('btn-sidebar')!.addEventListener('click', (e) => {
       const collapsed = this.trackSidebar.classList.toggle('collapsed');
       (e.currentTarget as HTMLElement).classList.toggle('active', !collapsed);
-      setTimeout(() => this.pianoRoll.resize(), 160);
+      setTimeout(() => this.pianoRoll.resize(), 180);
     });
 
     this.btnPlay.addEventListener('click', () => this.player.togglePlay());
@@ -280,6 +332,12 @@ class MidiStudioApp {
         this.player.loopEndTick = Math.min(this.song.totalTicks, this.song.ppq * 16);
       }
       this.btnLoop.classList.toggle('active', this.player.loopEnabled);
+    });
+
+    this.btnMetronome.addEventListener('click', () => {
+      this.player.metronomeEnabled = !this.player.metronomeEnabled;
+      this.btnMetronome.classList.toggle('active', this.player.metronomeEnabled);
+      this.showToast(this.player.metronomeEnabled ? 'Metronome on' : 'Metronome off');
     });
 
     this.bpmInput.addEventListener('change', () => {
@@ -299,8 +357,19 @@ class MidiStudioApp {
       this.player.setSpeedMultiplier(Number(this.speedSelect.value) || 1);
     });
 
+    this.transposeSelect.addEventListener('change', () => {
+      this.player.transposeSemitones = Number(this.transposeSelect.value) || 0;
+      const sign = this.player.transposeSemitones > 0 ? '+' : '';
+      this.showToast(`Transpose ${sign}${this.player.transposeSemitones} st`);
+    });
+
     this.snapSelect.addEventListener('change', () => {
       this.pianoRoll.snapQuarterFraction = Number(this.snapSelect.value);
+    });
+
+    document.getElementById('btn-quantize')!.addEventListener('click', () => {
+      const count = this.pianoRoll.quantizeSelected();
+      this.showToast(count > 0 ? `Quantized ${count} note${count > 1 ? 's' : ''}` : 'Already quantized to grid');
     });
 
     this.btnToolSelect.addEventListener('click', () => this.setTool('select'));
@@ -319,6 +388,10 @@ class MidiStudioApp {
     document.getElementById('btn-redo')!.addEventListener('click', () => vscode.postMessage({ type: 'requestRedo' }));
     this.btnSave.addEventListener('click', () => vscode.postMessage({ type: 'requestSave' }));
 
+    this.btnExportWav.addEventListener('click', () => void this.handleExportWav());
+
+    this.btnInspector.addEventListener('click', () => this.toggleInspector());
+
     (document.getElementById('master-vol') as HTMLInputElement).addEventListener('input', (e) => {
       this.synth.setVolume(Number((e.target as HTMLInputElement).value));
     });
@@ -326,10 +399,68 @@ class MidiStudioApp {
     document.getElementById('btn-add-track')!.addEventListener('click', () => this.addTrack(false));
     document.getElementById('btn-add-drum')!.addEventListener('click', () => this.addTrack(true));
 
-    document.getElementById('velocity-header')!.addEventListener('click', () => {
+    // Bottom lane collapse & mode tabs
+    document.getElementById('lane-collapse-btn')!.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.velocityPanel.classList.toggle('collapsed');
-      setTimeout(() => this.pianoRoll.resize(), 20);
+      setTimeout(() => this.pianoRoll.resize(), 40);
     });
+
+    for (const btn of this.laneTabButtons) {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = (btn.dataset.lane as ControllerLaneMode) || 'velocity';
+        this.pianoRoll.laneMode = mode;
+        this.laneHintEl.textContent = LANE_HINTS[mode];
+        for (const b of this.laneTabButtons) {
+          b.classList.toggle('active', b === btn);
+        }
+        if (this.velocityPanel.classList.contains('collapsed')) {
+          this.velocityPanel.classList.remove('collapsed');
+          setTimeout(() => this.pianoRoll.resize(), 40);
+        }
+      });
+    }
+  }
+
+  private showToast(message: string): void {
+    this.toastEl.textContent = message;
+    this.toastEl.classList.add('visible');
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.classList.remove('visible');
+      this.toastTimer = null;
+    }, 1700);
+  }
+
+  private toggleInspector(): void {
+    const next = !this.inspector.getIsOpen();
+    this.inspector.setOpen(next);
+    this.btnInspector.classList.toggle('active', next);
+    setTimeout(() => this.pianoRoll.resize(), 180);
+  }
+
+  private async handleExportWav(): Promise<void> {
+    if (!this.song) return;
+    this.btnExportWav.disabled = true;
+    this.showToast('Rendering WAV audio…');
+    try {
+      const base64Wav = await renderSongToWavBase64(this.song, {
+        speedMultiplier: this.player.getSpeedMultiplier(),
+        transposeSemitones: this.player.transposeSemitones,
+        masterVolume: this.synth.getVolume(),
+      });
+      const suggestedName = this.fileName.replace(/\.(mid|midi)$/i, '') + '.wav';
+      vscode.postMessage({ type: 'exportWav', suggestedName, base64Wav });
+      this.showToast('WAV ready — choose save location');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'WAV export failed';
+      this.showToast(msg);
+    } finally {
+      this.btnExportWav.disabled = false;
+    }
   }
 
   private setTool(tool: EditorTool): void {
@@ -376,6 +507,24 @@ class MidiStudioApp {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        const count = this.pianoRoll.copySelected();
+        if (count > 0) {
+          e.preventDefault();
+          this.showToast(`Copied ${count} note${count > 1 ? 's' : ''}`);
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+        const count = this.pianoRoll.pasteClipboardAtPlayhead();
+        if (count > 0) {
+          e.preventDefault();
+          this.showToast(`Pasted ${count} note${count > 1 ? 's' : ''}`);
+        }
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         this.pianoRoll.duplicateSelected();
@@ -417,6 +566,20 @@ class MidiStudioApp {
         case 'L':
           this.btnLoop.click();
           break;
+        case 'm':
+        case 'M':
+          this.btnMetronome.click();
+          break;
+        case 'q':
+        case 'Q': {
+          const count = this.pianoRoll.quantizeSelected();
+          this.showToast(count > 0 ? `Quantized ${count} note${count > 1 ? 's' : ''}` : 'Already quantized');
+          break;
+        }
+        case 'i':
+        case 'I':
+          this.toggleInspector();
+          break;
         case 'f':
         case 'F':
           this.pianoRoll.fitView();
@@ -453,6 +616,7 @@ class MidiStudioApp {
 
     this.player.setSong(song);
     this.pianoRoll.setSong(song, preserveViewport);
+    this.inspector.setSong(song);
 
     const initialBpm = Math.round(song.tempos[0]?.bpm ?? 120);
     this.bpmInput.value = String(initialBpm);
@@ -470,6 +634,7 @@ class MidiStudioApp {
     if (!this.song) return;
     this.song.totalTicks = computeTotalTicks(this.song.tracks, this.song.ppq);
     this.player.setSong(this.song);
+    this.inspector.setSong(this.song);
     this.setDirty(true);
     this.renderTrackList();
     this.updateMetaStatus();
@@ -617,7 +782,8 @@ class MidiStudioApp {
         });
         progSelect.addEventListener('change', () => {
           track.program = Number(progSelect.value) || 0;
-          this.synth.previewNote(60, track.program, false, 96, 0.35);
+          const previewPitch = Math.max(0, Math.min(127, 60 + this.player.transposeSemitones));
+          this.synth.previewNote(previewPitch, track.program, false, 96, 0.35);
           this.commitEdit(`Change instrument to ${GM_INSTRUMENTS[track.program]}`);
         });
       }
@@ -689,7 +855,7 @@ class MidiStudioApp {
     for (let i = 0; i < this.ledSegments.length; i++) {
       const seg = this.ledSegments[i];
       if (i < litCount) {
-        const cls = i >= 10 ? 'led-seg lit-red' : i >= 7 ? 'led-seg lit-amber' : 'led-seg lit-green';
+        const cls = i >= 8 ? 'led-seg lit-red' : i >= 6 ? 'led-seg lit-amber' : 'led-seg lit-green';
         if (seg.className !== cls) seg.className = cls;
       } else if (seg.className !== 'led-seg') {
         seg.className = 'led-seg';

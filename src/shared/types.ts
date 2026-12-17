@@ -121,4 +121,9 @@ export type WebviewToHostMessage =
     }
   | {
       type: 'requestSave';
+    }
+  | {
+      type: 'exportWav';
+      suggestedName: string;
+      base64Wav: string;
     };

@@ -134,8 +134,31 @@ export class MidiEditorProvider implements vscode.CustomEditorProvider<MidiDocum
           void vscode.commands.executeCommand('workbench.action.files.save');
           break;
         }
+        case 'exportWav': {
+          void this._handleExportWav(document.uri, msg.suggestedName, msg.base64Wav);
+          break;
+        }
       }
     });
+  }
+
+  private async _handleExportWav(
+    sourceUri: vscode.Uri,
+    suggestedName: string,
+    base64Wav: string
+  ): Promise<void> {
+    const dir = path.dirname(sourceUri.fsPath || sourceUri.path);
+    const defaultUri = vscode.Uri.file(path.join(dir, suggestedName));
+    const saveUri = await vscode.window.showSaveDialog({
+      defaultUri,
+      filters: { 'WAV Audio': ['wav'] },
+      saveLabel: 'Export WAV',
+    });
+    if (!saveUri) return;
+
+    const bytes = Buffer.from(base64Wav, 'base64');
+    await vscode.workspace.fs.writeFile(saveUri, bytes);
+    void vscode.window.showInformationMessage(`Exported WAV audio to ${path.basename(saveUri.fsPath)}`);
   }
 
   public saveCustomDocument(

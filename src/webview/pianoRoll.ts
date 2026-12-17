@@ -4,6 +4,14 @@ import { MidiNote, MidiSong, MidiTrack } from '../shared/types';
 import { MidiPlayer } from './player';
 
 export type EditorTool = 'select' | 'draw';
+export type ControllerLaneMode = 'velocity' | 'sustain' | 'pitchbend';
+
+interface ClipboardNote {
+  midi: number;
+  offsetTicks: number;
+  durationTicks: number;
+  velocity: number;
+}
 
 export interface PianoRollCallbacks {
   onCommitEdit: (label: string) => void;
@@ -136,9 +144,12 @@ export class PianoRollView {
   private selectedNoteIds = new Set<string>();
 
   public tool: EditorTool = 'select';
+  public laneMode: ControllerLaneMode = 'velocity';
   /** Snap step as fraction of a quarter note: 1 = 1/4, 0.5 = 1/8, 0.25 = 1/16, 0.125 = 1/32, 0 = off */
   public snapQuarterFraction = 0.25;
   public followPlayhead = true;
+
+  private clipboard: ClipboardNote[] = [];
 
   private pxPerTick = 0.22;
   private rowHeight = 16;
@@ -414,6 +425,90 @@ export class PianoRollView {
       this.callbacks.onSelectionChange(newSelection.size);
       this.callbacks.onCommitEdit(`Duplicate ${newSelection.size} note${newSelection.size > 1 ? 's' : ''}`);
     }
+  }
+
+  public copySelected(): number {
+    if (!this.song || this.selectedNoteIds.size === 0) return 0;
+    const picked: MidiNote[] = [];
+    for (const track of this.song.tracks) {
+      for (const n of track.notes) {
+        if (this.selectedNoteIds.has(n.id)) picked.push(n);
+      }
+    }
+    if (picked.length === 0) return 0;
+    const minTick = Math.min(...picked.map((n) => n.startTick));
+    this.clipboard = picked.map((n) => ({
+      midi: n.midi,
+      offsetTicks: n.startTick - minTick,
+      durationTicks: n.durationTicks,
+      velocity: n.velocity,
+    }));
+    return this.clipboard.length;
+  }
+
+  public pasteClipboardAtPlayhead(): number {
+    const track = this.getActiveTrack();
+    if (!this.song || !track || this.clipboard.length === 0) return 0;
+
+    const anchor = this.snapTick(this.player.getCurrentTick(), false);
+    const newSelection = new Set<string>();
+    const created: MidiNote[] = [];
+
+    for (const item of this.clipboard) {
+      const note: MidiNote = {
+        id: nextId('n'),
+        midi: item.midi,
+        startTick: Math.max(0, anchor + item.offsetTicks),
+        durationTicks: item.durationTicks,
+        velocity: item.velocity,
+        channel: track.isDrum ? 9 : track.channel,
+      };
+      created.push(note);
+      newSelection.add(note.id);
+    }
+
+    track.notes.push(...created);
+    track.notes.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+    this.selectedNoteIds = newSelection;
+    this.callbacks.onSelectionChange(newSelection.size);
+    this.callbacks.onCommitEdit(`Paste ${created.length} note${created.length > 1 ? 's' : ''}`);
+    return created.length;
+  }
+
+  public quantizeSelected(): number {
+    if (!this.song) return 0;
+    const step = this.getSnapTicks() || Math.round(this.song.ppq / 4);
+    const hasSelection = this.selectedNoteIds.size > 0;
+    const activeTrack = this.getActiveTrack();
+    const targets = hasSelection ? this.song.tracks : activeTrack ? [activeTrack] : [];
+
+    let changed = 0;
+    for (const track of targets) {
+      let trackModified = false;
+      for (const n of track.notes) {
+        if (hasSelection && !this.selectedNoteIds.has(n.id)) continue;
+        const snapped = Math.max(0, Math.round(n.startTick / step) * step);
+        if (snapped !== n.startTick) {
+          n.startTick = snapped;
+          changed++;
+          trackModified = true;
+        }
+      }
+      if (trackModified) {
+        track.notes.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+      }
+    }
+
+    if (changed > 0) {
+      this.callbacks.onCommitEdit(`Quantize ${changed} note${changed > 1 ? 's' : ''}`);
+    }
+    return changed;
+  }
+
+  private audition(midi: number, track: MidiTrack | null, velocity = 96, duration = 0.28): void {
+    const isDrum = track?.isDrum ?? false;
+    const pitch = isDrum ? midi : Math.max(0, Math.min(127, midi + this.player.transposeSemitones));
+    this.player.synth.previewNote(pitch, track?.program ?? 0, isDrum, velocity, duration);
   }
 
   public render(): void {
@@ -1068,9 +1163,19 @@ export class PianoRollView {
     ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText('127', this.pianoWidth - 6, 10);
-    ctx.fillText('64', this.pianoWidth - 6, this.velHeight / 2);
-    ctx.fillText('0', this.pianoWidth - 6, this.velHeight - 8);
+    if (this.laneMode === 'velocity') {
+      ctx.fillText('127', this.pianoWidth - 6, 10);
+      ctx.fillText('64', this.pianoWidth - 6, this.velHeight / 2);
+      ctx.fillText('0', this.pianoWidth - 6, this.velHeight - 8);
+    } else if (this.laneMode === 'sustain') {
+      ctx.fillText('ON', this.pianoWidth - 6, 12);
+      ctx.fillText('64', this.pianoWidth - 6, this.velHeight / 2);
+      ctx.fillText('OFF', this.pianoWidth - 6, this.velHeight - 9);
+    } else {
+      ctx.fillText('+2st', this.pianoWidth - 6, 10);
+      ctx.fillText('0', this.pianoWidth - 6, this.velHeight / 2);
+      ctx.fillText('-2st', this.pianoWidth - 6, this.velHeight - 8);
+    }
 
     // Synced vertical bar lines & horizontal midpoint line
     const tempoMap = this.player.getTempoMap();
@@ -1108,28 +1213,123 @@ export class PianoRollView {
       ctx.rect(this.pianoWidth, 0, this.velWidth - this.pianoWidth, this.velHeight);
       ctx.clip();
 
-      for (const note of activeTrack.notes) {
-        if (note.startTick < minTick) continue;
-        if (note.startTick > maxTick) break;
+      if (this.laneMode === 'velocity') {
+        for (const note of activeTrack.notes) {
+          if (note.startTick < minTick) continue;
+          if (note.startTick > maxTick) break;
 
-        const x = Math.round(this.tickToX(note.startTick));
-        const ratio = Math.max(0.02, Math.min(1, note.velocity / 127));
-        const barH = ratio * usableH;
-        const topY = this.velHeight - padBot - barH;
-        const selected = this.selectedNoteIds.has(note.id);
+          const x = Math.round(this.tickToX(note.startTick));
+          const ratio = Math.max(0.02, Math.min(1, note.velocity / 127));
+          const barH = ratio * usableH;
+          const topY = this.velHeight - padBot - barH;
+          const selected = this.selectedNoteIds.has(note.id);
 
-        ctx.strokeStyle = selected ? theme.selectionStroke : activeTrack.color;
-        ctx.globalAlpha = selected ? 1 : 0.82;
-        ctx.lineWidth = selected ? 2.5 : 2;
-        ctx.beginPath();
-        ctx.moveTo(x + 0.5, this.velHeight - padBot);
-        ctx.lineTo(x + 0.5, topY);
-        ctx.stroke();
+          ctx.strokeStyle = selected ? theme.selectionStroke : activeTrack.color;
+          ctx.globalAlpha = selected ? 1 : 0.82;
+          ctx.lineWidth = selected ? 2.5 : 2;
+          ctx.beginPath();
+          ctx.moveTo(x + 0.5, this.velHeight - padBot);
+          ctx.lineTo(x + 0.5, topY);
+          ctx.stroke();
 
-        ctx.fillStyle = selected ? theme.selectionStroke : activeTrack.color;
-        ctx.beginPath();
-        ctx.arc(x + 0.5, topY, selected ? 3.5 : 2.8, 0, Math.PI * 2);
-        ctx.fill();
+          ctx.fillStyle = selected ? theme.selectionStroke : activeTrack.color;
+          ctx.beginPath();
+          ctx.arc(x + 0.5, topY, selected ? 3.5 : 2.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (this.laneMode === 'sustain') {
+        const sustains = activeTrack.controlChanges
+          .filter((cc) => cc.controller === 64)
+          .sort((a, b) => a.tick - b.tick);
+
+        const yOff = this.velHeight - padBot;
+        const yOn = padTop + 4;
+        let currOn = false;
+        let prevX = this.pianoWidth;
+
+        for (const cc of sustains) {
+          const x = this.tickToX(cc.tick);
+          if (currOn && x > this.pianoWidth) {
+            const rx = Math.max(this.pianoWidth, prevX);
+            ctx.fillStyle = activeTrack.color;
+            ctx.globalAlpha = 0.22;
+            ctx.fillRect(rx, yOn, Math.max(0, x - rx), yOff - yOn);
+            ctx.globalAlpha = 0.9;
+            ctx.strokeStyle = activeTrack.color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(rx, yOn);
+            ctx.lineTo(x, yOn);
+            ctx.stroke();
+          }
+          currOn = cc.value >= 64;
+          prevX = x;
+        }
+        if (currOn) {
+          const rx = Math.max(this.pianoWidth, prevX);
+          ctx.fillStyle = activeTrack.color;
+          ctx.globalAlpha = 0.22;
+          ctx.fillRect(rx, yOn, Math.max(0, this.velWidth - rx), yOff - yOn);
+          ctx.globalAlpha = 0.9;
+          ctx.strokeStyle = activeTrack.color;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(rx, yOn);
+          ctx.lineTo(this.velWidth, yOn);
+          ctx.stroke();
+        }
+
+        // Control dots
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = activeTrack.color;
+        for (const cc of sustains) {
+          const x = this.tickToX(cc.tick);
+          if (x < this.pianoWidth - 6 || x > this.velWidth + 6) continue;
+          const cy = cc.value >= 64 ? yOn : yOff;
+          ctx.beginPath();
+          ctx.arc(x, cy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Pitch Bend curve (-8192 .. +8191)
+        const bends = [...activeTrack.pitchBends].sort((a, b) => a.tick - b.tick);
+        const midY = padTop + usableH / 2;
+        const valToY = (v: number) => midY - (Math.max(-8192, Math.min(8191, v)) / 8192) * (usableH / 2);
+
+        if (bends.length > 0) {
+          ctx.beginPath();
+          let started = false;
+          let lastY = midY;
+          for (const pb of bends) {
+            const x = this.tickToX(pb.tick);
+            const py = valToY(pb.value);
+            if (!started) {
+              ctx.moveTo(Math.min(this.pianoWidth, x), midY);
+              ctx.lineTo(x, midY);
+              ctx.lineTo(x, py);
+              started = true;
+            } else {
+              ctx.lineTo(x, py);
+            }
+            lastY = py;
+          }
+          ctx.lineTo(this.velWidth, lastY);
+
+          ctx.strokeStyle = activeTrack.color;
+          ctx.globalAlpha = 0.92;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          // Control dots
+          ctx.fillStyle = activeTrack.color;
+          for (const pb of bends) {
+            const x = this.tickToX(pb.tick);
+            if (x < this.pianoWidth - 6 || x > this.velWidth + 6) continue;
+            ctx.beginPath();
+            ctx.arc(x, valToY(pb.value), 3.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
 
       const px = Math.floor(this.tickToX(this.player.getCurrentTick())) + 0.5;
@@ -1200,13 +1400,14 @@ export class PianoRollView {
       this.minimapDragging = false;
     });
 
-    // Velocity editing
+    // Bottom controller lane editing (Velocity / Sustain CC64 / Pitch Bend)
     this.velocityCanvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       this.velocityDragging = true;
       this.velocityChanged = false;
       this.applyVelocityPointer(e);
     });
+    this.velocityCanvas.addEventListener('dblclick', (e) => this.onLaneDoubleClick(e));
     window.addEventListener('pointermove', (e) => {
       if (this.velocityDragging) {
         this.applyVelocityPointer(e);
@@ -1216,7 +1417,13 @@ export class PianoRollView {
       if (this.velocityDragging) {
         this.velocityDragging = false;
         if (this.velocityChanged) {
-          this.callbacks.onCommitEdit('Adjust note velocities');
+          const label =
+            this.laneMode === 'velocity'
+              ? 'Adjust note velocities'
+              : this.laneMode === 'sustain'
+                ? 'Edit sustain pedal (CC64)'
+                : 'Edit pitch bend';
+          this.callbacks.onCommitEdit(label);
           this.velocityChanged = false;
         }
       }
@@ -1274,8 +1481,7 @@ export class PianoRollView {
 
     if (x < this.pianoWidth && y >= this.rulerHeight) {
       const midi = this.yToMidi(y);
-      const track = this.getActiveTrack();
-      this.player.synth.previewNote(midi, track?.program ?? 0, track?.isDrum ?? false, 100, 0.35);
+      this.audition(midi, this.getActiveTrack(), 100, 0.35);
       this.drag = { kind: 'keyboard', lastMidi: midi };
       return;
     }
@@ -1302,7 +1508,7 @@ export class PianoRollView {
         this.selectedNoteIds.clear();
         this.selectedNoteIds.add(note.id);
         this.callbacks.onSelectionChange(1);
-        this.player.synth.previewNote(midi, track.program, track.isDrum, 96, 0.28);
+        this.audition(midi, track, 96, 0.28);
         this.drag = { kind: 'draw', track, note, anchorTick: startTick };
         return;
       }
@@ -1358,7 +1564,7 @@ export class PianoRollView {
               }
             }
           }
-          this.player.synth.previewNote(hit.note.midi, hit.track.program, hit.track.isDrum, hit.note.velocity, 0.22);
+          this.audition(hit.note.midi, hit.track, hit.note.velocity, 0.22);
           this.drag = {
             kind: 'move',
             anchorTick: this.xToTick(x),
@@ -1438,8 +1644,7 @@ export class PianoRollView {
         this.hoverMidi = midi;
         if (midi !== this.drag.lastMidi) {
           this.drag.lastMidi = midi;
-          const track = this.getActiveTrack();
-          this.player.synth.previewNote(midi, track?.program ?? 0, track?.isDrum ?? false, 95, 0.25);
+          this.audition(midi, this.getActiveTrack(), 95, 0.25);
         }
         break;
       }
@@ -1501,8 +1706,8 @@ export class PianoRollView {
         }
 
         if (pitchChangedTo) {
-          const tr = this.song.tracks.find((t) => t.id === pitchChangedTo!.trackId);
-          this.player.synth.previewNote(pitchChangedTo.midi, tr?.program ?? 0, tr?.isDrum ?? false, 90, 0.16);
+          const tr = this.song.tracks.find((t) => t.id === pitchChangedTo!.trackId) ?? null;
+          this.audition(pitchChangedTo.midi, tr, 90, 0.16);
         }
         break;
       }
@@ -1588,7 +1793,7 @@ export class PianoRollView {
     this.selectedNoteIds.clear();
     this.selectedNoteIds.add(note.id);
     this.callbacks.onSelectionChange(1);
-    this.player.synth.previewNote(midi, track.program, track.isDrum, 96, 0.25);
+    this.audition(midi, track, 96, 0.25);
     this.callbacks.onCommitEdit('Add note');
   }
 
@@ -1625,20 +1830,87 @@ export class PianoRollView {
     const padTop = 8;
     const padBot = 6;
     const usableH = Math.max(10, this.velHeight - padTop - padBot);
-    const ratio = 1 - (y - padTop) / usableH;
-    const vel = Math.max(1, Math.min(127, Math.round(ratio * 127)));
+    const ratio = Math.max(0, Math.min(1, 1 - (y - padTop) / usableH));
 
-    const tolerancePx = 10;
-    const hasSelection = this.selectedNoteIds.size > 0;
+    if (this.laneMode === 'velocity') {
+      const vel = Math.max(1, Math.min(127, Math.round(ratio * 127)));
+      const tolerancePx = 10;
+      const hasSelection = this.selectedNoteIds.size > 0;
 
-    for (const note of track.notes) {
-      if (hasSelection && !this.selectedNoteIds.has(note.id)) continue;
-      const nx = this.tickToX(note.startTick);
-      if (Math.abs(nx - x) <= tolerancePx) {
-        if (note.velocity !== vel) {
-          note.velocity = vel;
+      for (const note of track.notes) {
+        if (hasSelection && !this.selectedNoteIds.has(note.id)) continue;
+        const nx = this.tickToX(note.startTick);
+        if (Math.abs(nx - x) <= tolerancePx) {
+          if (note.velocity !== vel) {
+            note.velocity = vel;
+            this.velocityChanged = true;
+          }
+        }
+      }
+      return;
+    }
+
+    const tick = this.snapTick(this.xToTick(x), e.altKey);
+    const ch = track.isDrum ? 9 : track.channel;
+
+    if (this.laneMode === 'sustain') {
+      const value = ratio >= 0.5 ? 127 : 0;
+      const existing = track.controlChanges.find(
+        (cc) => cc.controller === 64 && Math.abs(cc.tick - tick) <= Math.max(15, this.getSnapTicks() / 2)
+      );
+      if (existing) {
+        if (existing.value !== value) {
+          existing.value = value;
           this.velocityChanged = true;
         }
+      } else {
+        track.controlChanges.push({ tick, controller: 64, value, channel: ch });
+        track.controlChanges.sort((a, b) => a.tick - b.tick);
+        this.velocityChanged = true;
+      }
+      return;
+    }
+
+    // Pitch bend mode (-8192 .. +8191)
+    let pbValue = Math.round((ratio * 2 - 1) * 8191);
+    if (Math.abs(pbValue) < 420) pbValue = 0; // Gentle center detent
+    const existing = track.pitchBends.find(
+      (pb) => Math.abs(pb.tick - tick) <= Math.max(15, this.getSnapTicks() / 2)
+    );
+    if (existing) {
+      if (existing.value !== pbValue) {
+        existing.value = pbValue;
+        this.velocityChanged = true;
+      }
+    } else {
+      track.pitchBends.push({ tick, value: pbValue, channel: ch });
+      track.pitchBends.sort((a, b) => a.tick - b.tick);
+      this.velocityChanged = true;
+    }
+  }
+
+  private onLaneDoubleClick(e: MouseEvent): void {
+    const track = this.getActiveTrack();
+    if (!track || this.laneMode === 'velocity') return;
+    const { x } = this.getCanvasPos(e, this.velocityCanvas);
+    if (x < this.pianoWidth) return;
+
+    const tolPx = 12;
+    if (this.laneMode === 'sustain') {
+      const before = track.controlChanges.length;
+      track.controlChanges = track.controlChanges.filter(
+        (cc) => cc.controller !== 64 || Math.abs(this.tickToX(cc.tick) - x) > tolPx
+      );
+      if (track.controlChanges.length !== before) {
+        this.callbacks.onCommitEdit('Remove sustain point');
+      }
+    } else {
+      const before = track.pitchBends.length;
+      track.pitchBends = track.pitchBends.filter(
+        (pb) => Math.abs(this.tickToX(pb.tick) - x) > tolPx
+      );
+      if (track.pitchBends.length !== before) {
+        this.callbacks.onCommitEdit('Remove pitch bend point');
       }
     }
   }

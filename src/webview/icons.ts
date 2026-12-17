@@ -20,4 +20,9 @@ export const ICONS = {
   plus: svg('<line x1="8" y1="3.5" x2="8" y2="12.5"/><line x1="3.5" y1="8" x2="12.5" y2="8"/>', 12),
   trash: svg('<line x1="3.5" y1="4.5" x2="12.5" y2="4.5"/><path d="M5.5 4.5V3h5v1.5"/><path d="M4.5 4.5 5.2 13h5.6l.7-8.5"/>', 12),
   chevronDown: svg('<polyline points="4 6 8 10 12 6"/>', 12),
+  metronome: svg('<path d="M5 13.5 7 3h2l2 10.5H5Z"/><line x1="8" y1="10.5" x2="12.5" y2="5"/><circle cx="11.2" cy="6.6" r="1.2" fill="currentColor" stroke="none"/>'),
+  quantize: svg('<line x1="3.5" y1="2.5" x2="3.5" y2="13.5"/><line x1="8" y1="2.5" x2="8" y2="13.5"/><line x1="12.5" y1="2.5" x2="12.5" y2="13.5"/><rect x="3.5" y="5" width="4.5" height="2.4" rx="1" fill="currentColor" stroke="none"/><rect x="8" y="9" width="4.5" height="2.4" rx="1" fill="currentColor" stroke="none"/>'),
+  download: svg('<path d="M8 2.5v7.5"/><polyline points="5 7.5 8 10.5 11 7.5"/><path d="M3 12.5h10"/>'),
+  inspector: svg('<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="10" y1="2.5" x2="10" y2="13.5"/><line x1="4.5" y1="6" x2="7.5" y2="6"/><line x1="4.5" y1="9.5" x2="7.5" y2="9.5"/>'),
+  close: svg('<line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/>', 12),
 } as const;

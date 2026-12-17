@@ -4,6 +4,7 @@
   "description": "Visualize, play, and edit .mid and .midi files right inside VS Code and Cursor with a piano roll, velocity lane, and built-in multi-timbral Web Audio synth.",
   "version": "0.1.0",
   "publisher": "projectmadlad",
+  "icon": "icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",

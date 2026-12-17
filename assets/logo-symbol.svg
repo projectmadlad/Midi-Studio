@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>MIDI Studio</title>
+  <!-- 5-Pin MIDI DIN Collar -->
+  <path fill="#14161a" fill-rule="evenodd" d="M128 24 A104 104 0 1 1 127.99 24 Z M128 52 A76 76 0 1 0 128.01 52 Z"/>
+  <!-- 5 MIDI DIN pins on a 180-degree upper arc (center 128,136 radius 48) -->
+  <circle cx="80" cy="136" r="13.5" fill="#14161a"/>
+  <circle cx="94" cy="102" r="13.5" fill="#14161a"/>
+  <circle cx="128" cy="88" r="13.5" fill="#14161a"/>
+  <circle cx="162" cy="102" r="13.5" fill="#14161a"/>
+  <circle cx="176" cy="136" r="13.5" fill="#14161a"/>
+  <!-- Exact equilateral (30/150 deg) play triangle optically centered -->
+  <path fill="#14161a" d="M116 146 L154.105 168 L116 190 Z"/>
+</svg>

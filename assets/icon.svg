@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>MIDI Studio Extension Icon</title>
+  <!-- Studio graphite hardware tile -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#14161a"/>
+  <rect x="11" y="11" width="234" height="234" rx="49" fill="none" stroke="#2c3240" stroke-width="4"/>
+  <!-- 5-Pin MIDI DIN Collar -->
+  <path fill="#eef0f5" fill-rule="evenodd" d="M128 42 A86 86 0 1 1 127.99 42 Z M128 65 A63 63 0 1 0 128.01 65 Z"/>
+  <!-- 5 MIDI DIN pins on 180-degree upper arc (center 128,135 radius 40) -->
+  <circle cx="88" cy="135" r="11" fill="#eef0f5"/>
+  <circle cx="100" cy="107" r="11" fill="#eef0f5"/>
+  <circle cx="128" cy="95" r="11" fill="#eef0f5"/>
+  <circle cx="156" cy="107" r="11" fill="#eef0f5"/>
+  <circle cx="168" cy="135" r="11" fill="#eef0f5"/>
+  <!-- Studio Amber exact equilateral play triangle -->
+  <path fill="#f5a623" d="M118 144 L152.641 164 L118 184 Z"/>
+</svg>

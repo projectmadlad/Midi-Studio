@@ -5,7 +5,12 @@ import * as path from 'node:path';
 import { createEmptySong, parseMidi } from '../shared/midiParser';
 import { writeMidi } from '../shared/midiWriter';
 import { TempoMap } from '../shared/tempoMap';
-import { MidiSong, TRACK_PALETTE } from '../shared/types';
+import { MidiSong, MidiTrack, TRACK_PALETTE } from '../shared/types';
+import {
+  encodePcmChannelsToWav,
+  resolvePitchBendPoints,
+  resolveSustainEndTick,
+} from '../shared/audioUtils';
 
 describe('MIDI Parser & Writer round-trip', () => {
   it('round-trips a multi-track song with drums, tempos, time signatures, CC and pitch bend', () => {
@@ -188,5 +193,64 @@ describe('Sample MIDI files', () => {
     assert.equal(parsed.tracks.length, 2);
     assert.equal(parsed.tempos[0].bpm, 96);
     assert.ok(parsed.tracks[0].notes.length > 100);
+  });
+});
+
+describe('Sustain CC64, Pitch Bend & WAV Encoder', () => {
+  it('extends note end tick until Sustain (CC64) pedal release', () => {
+    const track: MidiTrack = {
+      id: 't_sus',
+      name: 'Piano',
+      channel: 0,
+      program: 0,
+      color: TRACK_PALETTE[0],
+      muted: false,
+      solo: false,
+      volume: 0.9,
+      isDrum: false,
+      notes: [],
+      controlChanges: [
+        { tick: 0, controller: 64, value: 127, channel: 0 },
+        { tick: 1920, controller: 64, value: 0, channel: 0 },
+      ],
+      pitchBends: [],
+    };
+    assert.equal(resolveSustainEndTick(track, 480, 7680), 1920);
+    assert.equal(resolveSustainEndTick(track, 2400, 7680), 2400);
+  });
+
+  it('resolves pitch bend automation points in cents across a note span', () => {
+    const tempoMap = new TempoMap(480, [{ tick: 0, microsecondsPerBeat: 500000, bpm: 120 }], [{ tick: 0, numerator: 4, denominator: 4 }]);
+    const track: MidiTrack = {
+      id: 't_pb',
+      name: 'Lead',
+      channel: 0,
+      program: 81,
+      color: TRACK_PALETTE[0],
+      muted: false,
+      solo: false,
+      volume: 0.9,
+      isDrum: false,
+      notes: [],
+      controlChanges: [],
+      pitchBends: [
+        { tick: 0, value: 0, channel: 0 },
+        { tick: 480, value: 4096, channel: 0 }, // +1 semitone (+100 cents)
+      ],
+    };
+    const pts = resolvePitchBendPoints(track, 0, 960, tempoMap, 0, 10, 1);
+    assert.ok(pts && pts.length === 2);
+    assert.equal(pts[0].cents, 0);
+    assert.ok(Math.abs(pts[1].cents - 100) < 0.1);
+    assert.ok(Math.abs(pts[1].time - 10.5) < 1e-6);
+  });
+
+  it('encodes stereo PCM AudioBuffer into valid RIFF WAVE bytes', () => {
+    const left = new Float32Array([0, 0.5, -0.5, 1.0]);
+    const right = new Float32Array([0, -0.5, 0.5, -1.0]);
+    const wav = encodePcmChannelsToWav([left, right], 44100);
+    assert.equal(wav.length, 44 + 4 * 2 * 2);
+    assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), 'RIFF');
+    assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), 'WAVE');
   });
 });

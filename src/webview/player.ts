@@ -1,33 +1,44 @@
+import { resolvePitchBendPoints, resolveSustainEndTick } from '../shared/audioUtils';
 import { TempoMap } from '../shared/tempoMap';
 import { MidiNote, MidiSong, MidiTrack } from '../shared/types';
 import { WebAudioSynth } from './synth';
 
-interface ScheduledEvent {
+export { resolvePitchBendPoints, resolveSustainEndTick };
+
+export interface ScheduledEvent {
   note: MidiNote;
   track: MidiTrack;
   startSec: number;
   durationSec: number;
+  endTickEffective: number;
+}
+
+interface MetronomeBeat {
+  tick: number;
+  sec: number;
+  isDownbeat: boolean;
 }
 
 export class MidiPlayer {
   private song: MidiSong | null = null;
   private tempoMap: TempoMap | null = null;
   private events: ScheduledEvent[] = [];
+  private metronomeBeats: MetronomeBeat[] = [];
 
   private isPlaying = false;
   private speedMultiplier = 1.0;
 
-  /** Song position in unscaled song seconds when playback started/paused */
   private songOffsetSec = 0;
-  /** AudioContext.currentTime when playback started from songOffsetSec */
   private playStartAudioTime = 0;
-  /** Next index into sorted `events` to schedule */
   private nextEventIdx = 0;
+  private nextBeatIdx = 0;
   private schedulerTimer: number | null = null;
 
   public loopEnabled = false;
   public loopStartTick = 0;
   public loopEndTick = 0;
+  public metronomeEnabled = false;
+  public transposeSemitones = 0;
 
   private readonly lookaheadSec = 0.14;
   private readonly schedulerIntervalMs = 25;
@@ -77,6 +88,7 @@ export class MidiPlayer {
       this.playStartAudioTime = this.synth.ensureContext().currentTime;
       this.synth.stopAll();
       this.nextEventIdx = this.findEventIndexAt(currentSongSec);
+      this.nextBeatIdx = this.findBeatIndexAt(currentSongSec);
     } else {
       this.speedMultiplier = clamped;
     }
@@ -116,6 +128,7 @@ export class MidiPlayer {
     this.isPlaying = true;
     this.playStartAudioTime = ctx.currentTime;
     this.nextEventIdx = this.findEventIndexAt(this.songOffsetSec);
+    this.nextBeatIdx = this.findBeatIndexAt(this.songOffsetSec);
     this.onPlayStateChange?.(true);
 
     this.scheduleSlice();
@@ -133,9 +146,10 @@ export class MidiPlayer {
   public stop(): void {
     this.stopSchedulerOnly();
     this.synth.stopAll();
-    this.songOffsetSec = this.loopEnabled && this.tempoMap
-      ? this.tempoMap.tickToSeconds(this.loopStartTick)
-      : 0;
+    this.songOffsetSec =
+      this.loopEnabled && this.tempoMap
+        ? this.tempoMap.tickToSeconds(this.loopStartTick)
+        : 0;
     this.onPlayStateChange?.(false);
   }
 
@@ -157,13 +171,11 @@ export class MidiPlayer {
       this.synth.stopAll();
       this.playStartAudioTime = this.synth.ensureContext().currentTime;
       this.nextEventIdx = this.findEventIndexAt(sec);
+      this.nextBeatIdx = this.findBeatIndexAt(sec);
       this.scheduleSlice();
     }
   }
 
-  /**
-   * Returns pitches currently active at the playhead (for piano keyboard glow and note highlight).
-   */
   public getActiveNotesAtTick(tick: number): Map<number, string> {
     const active = new Map<number, string>();
     if (!this.song || !this.isPlaying) return active;
@@ -193,23 +205,47 @@ export class MidiPlayer {
   private rebuildEvents(): void {
     if (!this.song || !this.tempoMap) {
       this.events = [];
+      this.metronomeBeats = [];
       return;
     }
+
+    const maxSustainTicks = this.song.ppq * 16;
     const list: ScheduledEvent[] = [];
     for (const track of this.song.tracks) {
       for (const note of track.notes) {
+        const rawEndTick = note.startTick + note.durationTicks;
+        const endTickEffective = track.isDrum
+          ? rawEndTick
+          : resolveSustainEndTick(track, rawEndTick, maxSustainTicks);
         const startSec = this.tempoMap.tickToSeconds(note.startTick);
-        const endSec = this.tempoMap.tickToSeconds(note.startTick + note.durationTicks);
+        const endSec = this.tempoMap.tickToSeconds(endTickEffective);
         list.push({
           note,
           track,
           startSec,
           durationSec: Math.max(0.03, endSec - startSec),
+          endTickEffective,
         });
       }
     }
     list.sort((a, b) => a.startSec - b.startSec);
     this.events = list;
+
+    // Precompute metronome beat grid
+    const bars = this.tempoMap.getBarsInRange(0, this.song.totalTicks);
+    const beats: MetronomeBeat[] = [];
+    for (const b of bars) {
+      for (let i = 0; i < b.numerator; i++) {
+        const t = b.tick + i * b.ticksPerBeat;
+        if (t > this.song.totalTicks) break;
+        beats.push({
+          tick: t,
+          sec: this.tempoMap.tickToSeconds(t),
+          isDownbeat: i === 0,
+        });
+      }
+    }
+    this.metronomeBeats = beats;
   }
 
   private findEventIndexAt(songSec: number): number {
@@ -218,6 +254,20 @@ export class MidiPlayer {
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
       if (this.events[mid].startSec < songSec - 0.005) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  private findBeatIndexAt(songSec: number): number {
+    let lo = 0;
+    let hi = this.metronomeBeats.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.metronomeBeats[mid].sec < songSec - 0.005) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -240,6 +290,19 @@ export class MidiPlayer {
 
     const anySolo = this.song.tracks.some((t) => t.solo);
 
+    // Schedule metronome clicks
+    while (this.nextBeatIdx < this.metronomeBeats.length) {
+      const beat = this.metronomeBeats[this.nextBeatIdx];
+      if (beat.sec > windowEndSongSec) break;
+      if (loopActive && beat.sec >= loopEndSec) break;
+      if (this.metronomeEnabled) {
+        const audioTime = this.playStartAudioTime + (beat.sec - this.songOffsetSec) / this.speedMultiplier;
+        this.synth.scheduleMetronomeClick(audioTime, beat.isDownbeat);
+      }
+      this.nextBeatIdx++;
+    }
+
+    // Schedule MIDI notes with Sustain + Pitch Bend + Global Transpose
     while (this.nextEventIdx < this.events.length) {
       const ev = this.events[this.nextEventIdx];
       if (ev.startSec > windowEndSongSec) break;
@@ -251,14 +314,27 @@ export class MidiPlayer {
         const deltaSongSec = ev.startSec - this.songOffsetSec;
         const scheduleAudioTime = this.playStartAudioTime + deltaSongSec / this.speedMultiplier;
         const scaledDur = ev.durationSec / this.speedMultiplier;
+        const midiPitch = track.isDrum
+          ? ev.note.midi
+          : Math.max(0, Math.min(127, ev.note.midi + this.transposeSemitones));
+        const bends = resolvePitchBendPoints(
+          track,
+          ev.note.startTick,
+          ev.endTickEffective,
+          this.tempoMap,
+          this.songOffsetSec,
+          this.playStartAudioTime,
+          this.speedMultiplier
+        );
         this.synth.scheduleNote(
-          ev.note.midi,
+          midiPitch,
           ev.note.velocity,
           scheduleAudioTime,
           scaledDur,
           track.program,
           track.isDrum,
-          track.volume
+          track.volume,
+          bends
         );
       }
 
@@ -270,6 +346,7 @@ export class MidiPlayer {
         this.songOffsetSec = loopStartSec;
         this.playStartAudioTime = nowAudio;
         this.nextEventIdx = this.findEventIndexAt(loopStartSec);
+        this.nextBeatIdx = this.findBeatIndexAt(loopStartSec);
       } else {
         this.stop();
       }
