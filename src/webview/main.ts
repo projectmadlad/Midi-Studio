@@ -23,12 +23,6 @@ declare function acquireVsCodeApi(): VsCodeApi;
 
 const vscode = acquireVsCodeApi();
 
-const LANE_HINTS: Record<ControllerLaneMode, string> = {
-  velocity: 'Drag across stems to shape note dynamics',
-  sustain: 'Drag high (ON) or low (OFF) to paint Sustain CC64 · Double-click to remove',
-  pitchbend: 'Drag to draw ±2st Pitch Bend curve · Double-click to remove',
-};
-
 class MidiStudioApp {
   private song: MidiSong | null = null;
   private fileName = 'Untitled.mid';
@@ -61,7 +55,6 @@ class MidiStudioApp {
   private trackListEl!: HTMLElement;
   private sidebarCountEl!: HTMLElement;
   private velocityPanel!: HTMLElement;
-  private laneHintEl!: HTMLElement;
   private laneTabButtons: HTMLButtonElement[] = [];
   private emptyHintEl!: HTMLElement;
   private toastEl!: HTMLElement;
@@ -97,30 +90,28 @@ class MidiStudioApp {
             <button id="btn-sidebar" class="btn btn-icon active" aria-label="Toggle tracks panel" title="Toggle Tracks Panel">${ICONS.sidebar}</button>
           </div>
 
-          <div class="transport-deck" role="group" aria-label="Playback transport">
+          <div class="transport-divider"></div>
+
+          <div class="transport-group" role="group" aria-label="Playback transport">
             <button id="btn-play" class="btn btn-play" aria-label="Play or pause" title="Play / Pause (Space)">${ICONS.play}</button>
             <button id="btn-stop" class="btn btn-icon" aria-label="Stop and rewind" title="Stop & Rewind (Enter)">${ICONS.stop}</button>
             <button id="btn-loop" class="btn btn-icon" aria-label="Toggle loop" title="Toggle Loop (L) — Drag top of ruler to set range">${ICONS.loop}</button>
             <button id="btn-metronome" class="btn btn-icon" aria-label="Toggle metronome" title="Toggle Metronome Click (M)">${ICONS.metronome}</button>
           </div>
 
-          <div class="lcd-display" aria-label="Playback position and tempo">
-            <div class="lcd-field">
-              <span class="lcd-label">Bar</span>
-              <span id="lcd-barbeat" class="lcd-value amber">001:1</span>
-            </div>
-            <div class="lcd-field">
-              <span class="lcd-label">Time</span>
-              <span id="lcd-time" class="lcd-value">00:00.0</span>
-            </div>
-            <div class="lcd-field">
-              <span class="lcd-label">BPM</span>
-              <input id="bpm-input" class="bpm-input" type="number" min="20" max="320" step="1" value="120" aria-label="Tempo BPM" title="Song Tempo (BPM)" />
-            </div>
+          <div class="transport-divider"></div>
+
+          <div class="clock-readout" aria-label="Playback position and tempo">
+            <span id="lcd-barbeat" class="clock-bar">001:1</span>
+            <span id="lcd-time" class="clock-time">00:00.0</span>
+            <label class="bpm-wrap" title="Song Tempo (BPM)">
+              <input id="bpm-input" class="bpm-input" type="number" min="20" max="320" step="1" value="120" aria-label="Tempo BPM" />
+              <span>BPM</span>
+            </label>
           </div>
 
           <div class="transport-group">
-            <select id="speed-select" class="select-control" aria-label="Playback speed" title="Playback Speed Multiplier">
+            <select id="speed-select" class="select-control" aria-label="Playback speed" title="Playback Speed">
               <option value="0.5">0.5×</option>
               <option value="0.75">0.75×</option>
               <option value="1" selected>1.0×</option>
@@ -128,57 +119,55 @@ class MidiStudioApp {
               <option value="1.5">1.5×</option>
               <option value="2">2.0×</option>
             </select>
-            <select id="transpose-select" class="select-control" aria-label="Global transpose" title="Global Playback Transpose (melodic tracks)">
+            <select id="transpose-select" class="select-control" aria-label="Global transpose" title="Global Transpose">
               ${transposeOpts}
             </select>
           </div>
 
           <div class="transport-divider"></div>
 
-          <div class="transport-group">
-            <div class="segmented" role="group" aria-label="Edit Tool">
-              <button id="tool-select" class="active" title="Select / Move / Resize (V)">${ICONS.cursor}<span class="btn-label-hide-sm">Select</span></button>
-              <button id="tool-draw" title="Draw Notes (B)">${ICONS.pencil}<span class="btn-label-hide-sm">Draw</span></button>
-            </div>
-            <select id="snap-select" class="select-control" aria-label="Grid snap" title="Grid Snap Quantization">
+          <div class="transport-group" role="group" aria-label="Edit Tool">
+            <button id="tool-select" class="btn active" title="Select / Move / Resize (V)">${ICONS.cursor}<span class="btn-label-hide-sm">Select</span></button>
+            <button id="tool-draw" class="btn" title="Draw Notes (B)">${ICONS.pencil}<span class="btn-label-hide-sm">Draw</span></button>
+            <select id="snap-select" class="select-control" aria-label="Grid snap" title="Grid Snap">
               <option value="1">1/4</option>
               <option value="0.5">1/8</option>
               <option value="0.25" selected>1/16</option>
               <option value="0.125">1/32</option>
               <option value="0">Off</option>
             </select>
-            <button id="btn-quantize" class="btn btn-ghost" aria-label="Quantize notes" title="Quantize Selected Notes to Grid (Q)">${ICONS.quantize}<span class="btn-label-hide-md">Quantize</span></button>
+            <button id="btn-quantize" class="btn" aria-label="Quantize notes" title="Quantize to Grid (Q)">${ICONS.quantize}<span class="btn-label-hide-md">Quantize</span></button>
           </div>
 
           <div class="transport-divider"></div>
 
           <div class="transport-group">
-            <button id="btn-zoom-out" class="btn btn-icon btn-ghost" aria-label="Zoom out" title="Zoom Out (Ctrl + Wheel)">${ICONS.zoomOut}</button>
-            <button id="btn-zoom-in" class="btn btn-icon btn-ghost" aria-label="Zoom in" title="Zoom In (Ctrl + Wheel)">${ICONS.zoomIn}</button>
-            <button id="btn-fit" class="btn btn-icon btn-ghost" aria-label="Fit song to view" title="Fit Song to View (F)">${ICONS.fit}</button>
-            <button id="btn-follow" class="btn btn-icon active" aria-label="Auto-follow playhead" title="Auto-Follow Playhead">${ICONS.follow}</button>
+            <button id="btn-zoom-out" class="btn btn-icon" aria-label="Zoom out" title="Zoom Out (Ctrl + Wheel)">${ICONS.zoomOut}</button>
+            <button id="btn-zoom-in" class="btn btn-icon" aria-label="Zoom in" title="Zoom In (Ctrl + Wheel)">${ICONS.zoomIn}</button>
+            <button id="btn-fit" class="btn btn-icon" aria-label="Fit song to view" title="Fit Song (F)">${ICONS.fit}</button>
+            <button id="btn-follow" class="btn btn-icon active" aria-label="Auto-follow playhead" title="Follow Playhead">${ICONS.follow}</button>
           </div>
 
           <div class="transport-divider"></div>
 
           <div class="transport-group">
-            <button id="btn-undo" class="btn btn-icon btn-ghost" aria-label="Undo" title="Undo (Ctrl+Z)">${ICONS.undo}</button>
-            <button id="btn-redo" class="btn btn-icon btn-ghost" aria-label="Redo" title="Redo (Ctrl+Shift+Z)">${ICONS.redo}</button>
-            <button id="btn-save" class="btn btn-save" aria-label="Save MIDI file" title="Save MIDI File (Ctrl+S)">
+            <button id="btn-undo" class="btn btn-icon" aria-label="Undo" title="Undo (Ctrl+Z)">${ICONS.undo}</button>
+            <button id="btn-redo" class="btn btn-icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)">${ICONS.redo}</button>
+            <button id="btn-save" class="btn btn-save" aria-label="Save MIDI file" title="Save MIDI (Ctrl+S)">
               <span class="dirty-dot"></span>${ICONS.save}<span class="btn-label-hide-sm">Save</span>
             </button>
-            <button id="btn-export-wav" class="btn btn-ghost" aria-label="Export to WAV" title="Render & Export Offline WAV Audio">${ICONS.download}<span class="btn-label-hide-md">WAV</span></button>
+            <button id="btn-export-wav" class="btn" aria-label="Export to WAV" title="Export WAV Audio">${ICONS.download}<span class="btn-label-hide-md">WAV</span></button>
           </div>
 
           <div class="transport-spacer"></div>
 
           <div class="transport-group">
-            <div class="master-volume" title="Master Output Volume">
+            <div class="master-volume" title="Master Volume">
               ${ICONS.volume}
               <input id="master-vol" class="studio-slider volume-slider" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Master output volume" />
               <div id="led-meter" class="led-meter" aria-hidden="true">${ledMarkup}</div>
             </div>
-            <button id="btn-inspector" class="btn btn-icon btn-ghost" aria-label="Toggle MIDI Inspector" title="Toggle MIDI Event Inspector (I)">${ICONS.inspector}</button>
+            <button id="btn-inspector" class="btn btn-icon" aria-label="Toggle MIDI Inspector" title="MIDI Inspector (I)">${ICONS.inspector}</button>
           </div>
         </header>
 
@@ -202,25 +191,21 @@ class MidiStudioApp {
             <div class="piano-roll-wrap">
               <canvas id="piano-roll-canvas" class="piano-roll-canvas"></canvas>
               <div id="empty-hint" class="empty-hint" role="status">
-                <strong>Empty MIDI canvas</strong>
-                <span>Double-click grid or press <kbd>B</kbd> to draw notes · <kbd>Space</kbd> to play</span>
+                Double-click grid or press B to add notes
               </div>
               <div id="studio-toast" class="studio-toast" role="status" aria-live="polite"></div>
             </div>
 
             <section id="velocity-panel" class="velocity-panel" aria-label="Controller lane editor">
               <div id="velocity-header" class="velocity-header">
-                <div class="velocity-title-group">
-                  <button id="lane-collapse-btn" class="lane-collapse-btn" type="button" aria-label="Collapse controller lane">
-                    <span class="velocity-chevron">${ICONS.chevronDown}</span>
-                  </button>
-                  <div class="lane-tabs" role="tablist" aria-label="Controller lane">
-                    <button type="button" data-lane="velocity" class="active" role="tab">Velocity</button>
-                    <button type="button" data-lane="sustain" role="tab">Sustain (CC64)</button>
-                    <button type="button" data-lane="pitchbend" role="tab">Pitch Bend</button>
-                  </div>
+                <button id="lane-collapse-btn" class="lane-collapse-btn" type="button" aria-label="Collapse controller lane">
+                  <span class="velocity-chevron">${ICONS.chevronDown}</span>
+                </button>
+                <div class="lane-tabs" role="tablist" aria-label="Controller lane">
+                  <button type="button" data-lane="velocity" class="active" role="tab">Velocity</button>
+                  <button type="button" data-lane="sustain" role="tab">Sustain</button>
+                  <button type="button" data-lane="pitchbend" role="tab">Pitch Bend</button>
                 </div>
-                <span id="lane-hint" class="velocity-hint">${LANE_HINTS.velocity}</span>
               </div>
               <div class="velocity-canvas-wrap">
                 <canvas id="velocity-canvas" class="velocity-canvas"></canvas>
@@ -234,11 +219,8 @@ class MidiStudioApp {
         <footer class="status-bar">
           <span id="status-file" class="status-item status-mono">Loading…</span>
           <span id="status-meta" class="status-item"></span>
-          <span id="status-cursor" class="status-item status-mono"></span>
           <span class="status-spacer"></span>
-          <span class="status-hints">
-            <kbd>Space</kbd> Play · <kbd>Q</kbd> Quantize · <kbd>Ctrl+C/V</kbd> Copy/Paste · <kbd>Ctrl+D</kbd> Dup · <kbd>I</kbd> Inspector
-          </span>
+          <span id="status-cursor" class="status-item status-mono"></span>
         </footer>
       </div>
     `;
@@ -263,7 +245,6 @@ class MidiStudioApp {
     this.trackListEl = document.getElementById('track-list')!;
     this.sidebarCountEl = document.getElementById('sidebar-count')!;
     this.velocityPanel = document.getElementById('velocity-panel')!;
-    this.laneHintEl = document.getElementById('lane-hint')!;
     this.laneTabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.lane-tabs button'));
     this.emptyHintEl = document.getElementById('empty-hint')!;
     this.toastEl = document.getElementById('studio-toast')!;
@@ -411,7 +392,6 @@ class MidiStudioApp {
         e.stopPropagation();
         const mode = (btn.dataset.lane as ControllerLaneMode) || 'velocity';
         this.pianoRoll.laneMode = mode;
-        this.laneHintEl.textContent = LANE_HINTS[mode];
         for (const b of this.laneTabButtons) {
           b.classList.toggle('active', b === btn);
         }
@@ -704,7 +684,7 @@ class MidiStudioApp {
 
     for (const track of this.song.tracks) {
       const card = document.createElement('div');
-      card.className = 'track-card';
+      card.className = 'track-row';
       if (track.id === this.activeTrackId) card.classList.add('selected');
       if (track.muted) card.classList.add('muted');
       card.style.setProperty('--track-color', track.color);
@@ -753,8 +733,9 @@ class MidiStudioApp {
       });
 
       const badge = document.createElement('span');
-      badge.className = track.isDrum ? 'track-badge drum' : 'track-badge';
-      badge.textContent = track.isDrum ? 'Ch 10' : `Ch ${track.channel + 1}`;
+      badge.className = track.isDrum ? 'track-ch drum' : 'track-ch';
+      badge.textContent = track.isDrum ? '10' : String(track.channel + 1);
+      badge.title = track.isDrum ? 'Channel 10 (Drums)' : `MIDI Channel ${track.channel + 1}`;
 
       topRow.append(colorDot, nameInput, badge);
 

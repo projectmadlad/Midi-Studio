@@ -56,10 +56,10 @@ export class MidiInspectorView {
   ) {
     this.container.innerHTML = `
       <div class="inspector-header">
-        <span class="sidebar-title">MIDI Inspector <span id="inspector-count" class="sidebar-count">0</span></span>
-        <button id="inspector-close" class="btn btn-icon btn-ghost btn-xs" aria-label="Close inspector" title="Close Inspector (I)">${ICONS.close}</button>
+        <span class="sidebar-title">Inspector <span id="inspector-count" class="sidebar-count">0</span></span>
+        <button id="inspector-close" class="btn btn-icon btn-xs" aria-label="Close inspector" title="Close Inspector (I)">${ICONS.close}</button>
       </div>
-      <div id="inspector-summary" class="inspector-summary"></div>
+      <div id="inspector-summary" class="inspector-meta-line"></div>
       <div class="inspector-filters" role="tablist" aria-label="Filter MIDI events">
         <button data-filter="all" class="active" role="tab">All</button>
         <button data-filter="notes" role="tab">Notes</button>
@@ -124,12 +124,7 @@ export class MidiInspectorView {
     const ts = this.song.timeSignatures[0] ?? { numerator: 4, denominator: 4 };
     const bpm = Math.round(this.song.tempos[0]?.bpm ?? 120);
 
-    this.summaryEl.innerHTML = `
-      <div class="meta-cell"><span class="meta-k">Length</span><span class="meta-v">${formatSeconds(totalSec)}</span></div>
-      <div class="meta-cell"><span class="meta-k">Tempo</span><span class="meta-v">${bpm} BPM</span></div>
-      <div class="meta-cell"><span class="meta-k">Meter</span><span class="meta-v">${ts.numerator}/${ts.denominator}</span></div>
-      <div class="meta-cell"><span class="meta-k">Key</span><span class="meta-v">${formatKeySignature(this.song.keySignature)}</span></div>
-    `;
+    this.summaryEl.textContent = `${formatSeconds(totalSec)} · ${bpm} BPM · ${ts.numerator}/${ts.denominator} · ${formatKeySignature(this.song.keySignature)}`;
 
     const rows: InspectorRow[] = [];
     const fmtPos = (tick: number) => {

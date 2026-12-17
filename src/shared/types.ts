@@ -71,16 +71,16 @@ export interface MidiSong {
 }
 
 export const TRACK_PALETTE = [
-  '#4ea8de', // Cerulean
-  '#f26b5b', // Coral
-  '#52c48c', // Sage
-  '#9b7bf7', // Violet
-  '#eab308', // Amber
-  '#ec6b9f', // Rose
-  '#2dd4bf', // Teal
-  '#fb923c', // Tangerine
-  '#60a5fa', // Sky
-  '#a3e635', // Lime
+  '#5b9bd5', // Steel Blue
+  '#d97762', // Terracotta
+  '#58a882', // Sage
+  '#9683d9', // Slate Violet
+  '#d4a24c', // Ochre
+  '#cf729b', // Dusty Rose
+  '#4ca6a8', // Muted Teal
+  '#d68854', // Copper
+  '#6c8fd6', // Periwinkle
+  '#8eb858', // Olive
 ] as const;
 
 export type HostToWebviewMessage =
