@@ -100,6 +100,10 @@ export type HostToWebviewMessage =
       isDirty: boolean;
     }
   | {
+      type: 'saved';
+      fileName: string;
+    }
+  | {
       type: 'error';
       message: string;
     };

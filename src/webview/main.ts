@@ -386,7 +386,7 @@ class MidiStudioApp {
 
     document.getElementById('btn-undo')!.addEventListener('click', () => vscode.postMessage({ type: 'requestUndo' }));
     document.getElementById('btn-redo')!.addEventListener('click', () => vscode.postMessage({ type: 'requestRedo' }));
-    this.btnSave.addEventListener('click', () => vscode.postMessage({ type: 'requestSave' }));
+    this.btnSave.addEventListener('click', () => this.triggerSave());
 
     this.btnExportWav.addEventListener('click', () => void this.handleExportWav());
 
@@ -479,7 +479,7 @@ class MidiStudioApp {
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        vscode.postMessage({ type: 'requestSave' });
+        this.triggerSave();
         return;
       }
 
@@ -600,10 +600,24 @@ class MidiStudioApp {
       case 'dirtyState':
         this.setDirty(msg.isDirty);
         break;
+      case 'saved':
+        this.setDirty(false);
+        this.updateMetaStatus();
+        this.showToast(`Saved ${msg.fileName}`);
+        break;
       case 'error':
         this.statusFileEl.textContent = `Error: ${msg.message}`;
+        this.showToast(msg.message);
         break;
     }
+  }
+
+  private triggerSave(): void {
+    // Flush any in-progress BPM edit before saving
+    if (document.activeElement === this.bpmInput) {
+      this.bpmInput.blur();
+    }
+    vscode.postMessage({ type: 'requestSave' });
   }
 
   private loadSong(song: MidiSong, isDirty: boolean, preserveViewport: boolean): void {

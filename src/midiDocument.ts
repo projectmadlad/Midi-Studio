@@ -27,6 +27,9 @@ export class MidiDocument implements vscode.CustomDocument {
   }>();
   public readonly onDidChangeContent = this._onDidChangeContent.event;
 
+  private readonly _onDidSave = new vscode.EventEmitter<vscode.Uri>();
+  public readonly onDidSave = this._onDidSave.event;
+
   private readonly _onDidEdit = new vscode.EventEmitter<{
     readonly label: string;
     readonly undo: () => void;
@@ -103,8 +106,8 @@ export class MidiDocument implements vscode.CustomDocument {
     });
   }
 
-  public async save(_cancellation: vscode.CancellationToken): Promise<void> {
-    await this.saveAs(this.uri, _cancellation);
+  public async save(cancellation: vscode.CancellationToken): Promise<void> {
+    await this.saveAs(this.uri, cancellation);
   }
 
   public async saveAs(
@@ -119,6 +122,7 @@ export class MidiDocument implements vscode.CustomDocument {
     this._savedSong = cloneSong(this._song);
     this._isDirty = false;
     this._onDidChangeContent.fire({ song: this._song, isDirty: false });
+    this._onDidSave.fire(targetResource);
   }
 
   public async revert(_cancellation: vscode.CancellationToken): Promise<void> {
@@ -137,7 +141,10 @@ export class MidiDocument implements vscode.CustomDocument {
     destination: vscode.Uri,
     cancellation: vscode.CancellationToken
   ): Promise<vscode.CustomDocumentBackup> {
-    await this.saveAs(destination, cancellation);
+    if (!cancellation.isCancellationRequested) {
+      const bytes = writeMidi(this._song);
+      await this._delegate.writeFile(destination, bytes);
+    }
     return {
       id: destination.toString(),
       delete: async () => {
@@ -154,6 +161,7 @@ export class MidiDocument implements vscode.CustomDocument {
     this._onDidDispose.fire();
     this._onDidDispose.dispose();
     this._onDidChangeContent.dispose();
+    this._onDidSave.dispose();
     this._onDidEdit.dispose();
   }
 }

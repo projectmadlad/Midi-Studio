@@ -67,9 +67,17 @@ export class MidiEditorProvider implements vscode.CustomEditorProvider<MidiDocum
       });
     });
 
+    const saveSub = doc.onDidSave((savedUri) => {
+      this._broadcast(doc.uri, {
+        type: 'saved',
+        fileName: path.basename(savedUri.fsPath || savedUri.path),
+      });
+    });
+
     doc.onDidDispose(() => {
       editSub.dispose();
       contentSub.dispose();
+      saveSub.dispose();
     });
 
     return doc;
@@ -131,7 +139,7 @@ export class MidiEditorProvider implements vscode.CustomEditorProvider<MidiDocum
           break;
         }
         case 'requestSave': {
-          void vscode.commands.executeCommand('workbench.action.files.save');
+          void this._handleRequestSave(document, webviewPanel.webview);
           break;
         }
         case 'exportWav': {
@@ -140,6 +148,30 @@ export class MidiEditorProvider implements vscode.CustomEditorProvider<MidiDocum
         }
       }
     });
+  }
+
+  private async _handleRequestSave(
+    document: MidiDocument,
+    webview: vscode.Webview
+  ): Promise<void> {
+    try {
+      const wasDirty = document.isDirty;
+      await vscode.commands.executeCommand('workbench.action.files.save');
+      // If workbench save didn't invoke saveCustomDocument (e.g. webview focus or already-clean file),
+      // write directly so clicking Save always persists the current MIDI state reliably.
+      if (document.isDirty || !wasDirty) {
+        const cts = new vscode.CancellationTokenSource();
+        try {
+          await document.save(cts.token);
+        } finally {
+          cts.dispose();
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save MIDI file';
+      this._postMessage(webview, { type: 'error', message });
+      void vscode.window.showErrorMessage(`MIDI Studio: ${message}`);
+    }
   }
 
   private async _handleExportWav(
