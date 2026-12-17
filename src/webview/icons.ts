@@ -24,5 +24,6 @@ export const ICONS = {
   quantize: svg('<line x1="3.5" y1="2.5" x2="3.5" y2="13.5"/><line x1="8" y1="2.5" x2="8" y2="13.5"/><line x1="12.5" y1="2.5" x2="12.5" y2="13.5"/><rect x="3.5" y="5" width="4.5" height="2.4" rx="1" fill="currentColor" stroke="none"/><rect x="8" y="9" width="4.5" height="2.4" rx="1" fill="currentColor" stroke="none"/>'),
   download: svg('<path d="M8 2.5v7.5"/><polyline points="5 7.5 8 10.5 11 7.5"/><path d="M3 12.5h10"/>'),
   inspector: svg('<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="10" y1="2.5" x2="10" y2="13.5"/><line x1="4.5" y1="6" x2="7.5" y2="6"/><line x1="4.5" y1="9.5" x2="7.5" y2="9.5"/>'),
+  scissors: svg('<circle cx="4.5" cy="4.5" r="2"/><circle cx="4.5" cy="11.5" r="2"/><line x1="6.2" y1="5.8" x2="13.5" y2="11"/><line x1="6.2" y1="10.2" x2="13.5" y2="5"/>'),
   close: svg('<line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/>', 12),
 } as const;

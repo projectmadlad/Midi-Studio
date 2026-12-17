@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createEmptySong, parseMidi } from '../shared/midiParser';
+import { computeTotalTicks, createEmptySong, parseMidi, trimSongToRange } from '../shared/midiParser';
 import { writeMidi } from '../shared/midiWriter';
 import { TempoMap } from '../shared/tempoMap';
 import { MidiSong, MidiTrack, TRACK_PALETTE } from '../shared/types';
@@ -252,5 +252,23 @@ describe('Sustain CC64, Pitch Bend & WAV Encoder', () => {
     assert.equal(wav.length, 44 + 4 * 2 * 2);
     assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), 'RIFF');
     assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), 'WAVE');
+  });
+
+  it('computes exact short-clip totalTicks without trailing silence and trims ranges cleanly', () => {
+    const song = createEmptySong(120, 480);
+    song.tracks[0].notes = [
+      { id: 'a', midi: 60, startTick: 0, durationTicks: 480, velocity: 90, channel: 0 },
+      { id: 'b', midi: 64, startTick: 480, durationTicks: 960, velocity: 90, channel: 0 },
+      { id: 'c', midi: 67, startTick: 1920, durationTicks: 480, velocity: 90, channel: 0 },
+    ];
+    assert.equal(computeTotalTicks(song.tracks, 480), 2400);
+
+    // Trim to [480, 1200]: drops 'a' and 'c', clips 'b' to duration 720 starting at tick 0
+    trimSongToRange(song, 480, 1200);
+    assert.equal(song.tracks[0].notes.length, 1);
+    assert.equal(song.tracks[0].notes[0].midi, 64);
+    assert.equal(song.tracks[0].notes[0].startTick, 0);
+    assert.equal(song.tracks[0].notes[0].durationTicks, 720);
+    assert.equal(song.totalTicks, 720);
   });
 });

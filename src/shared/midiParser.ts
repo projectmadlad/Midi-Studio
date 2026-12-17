@@ -447,14 +447,74 @@ export function parseMidi(buffer: Uint8Array): MidiSong {
 }
 
 export function computeTotalTicks(tracks: MidiTrack[], ppq: number): number {
-  let maxEnd = ppq * 16; // Minimum 4 bars of 4/4
+  let maxEnd = 0;
   for (const track of tracks) {
     for (const note of track.notes) {
       const end = note.startTick + note.durationTicks;
       if (end > maxEnd) maxEnd = end;
     }
   }
-  return maxEnd;
+  return maxEnd > 0 ? maxEnd : ppq * 16;
+}
+
+/**
+ * Crops a MidiSong to [startTick, endTick], clipping notes at boundaries and shifting everything so startTick becomes 0.
+ */
+export function trimSongToRange(song: MidiSong, startTick: number, endTick: number): MidiSong {
+  const start = Math.max(0, Math.round(startTick));
+  const end = Math.max(start + 1, Math.round(endTick));
+
+  for (const track of song.tracks) {
+    const keptNotes = [];
+    for (const note of track.notes) {
+      const nStart = note.startTick;
+      const nEnd = note.startTick + note.durationTicks;
+      if (nEnd <= start || nStart >= end) continue;
+      const clippedStart = Math.max(start, nStart);
+      const clippedEnd = Math.min(end, nEnd);
+      const dur = Math.max(1, clippedEnd - clippedStart);
+      keptNotes.push({
+        ...note,
+        startTick: clippedStart - start,
+        durationTicks: dur,
+      });
+    }
+    keptNotes.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
+    track.notes = keptNotes;
+
+    track.controlChanges = track.controlChanges
+      .filter((cc) => cc.tick >= start && cc.tick <= end)
+      .map((cc) => ({ ...cc, tick: cc.tick - start }));
+
+    track.pitchBends = track.pitchBends
+      .filter((pb) => pb.tick >= start && pb.tick <= end)
+      .map((pb) => ({ ...pb, tick: pb.tick - start }));
+  }
+
+  // Preserve active tempo at `start` plus any tempo changes inside [start, end]
+  const sortedTempos = [...song.tempos].sort((a, b) => a.tick - b.tick);
+  let activeTempo = sortedTempos[0] ?? { tick: 0, microsecondsPerBeat: 500000, bpm: 120 };
+  for (const t of sortedTempos) {
+    if (t.tick <= start) activeTempo = t;
+  }
+  const insideTempos = sortedTempos
+    .filter((t) => t.tick > start && t.tick < end)
+    .map((t) => ({ ...t, tick: t.tick - start }));
+  song.tempos = [{ ...activeTempo, tick: 0 }, ...insideTempos];
+
+  // Preserve active time signature at `start` plus changes inside [start, end]
+  const sortedTs = [...song.timeSignatures].sort((a, b) => a.tick - b.tick);
+  let activeTs = sortedTs[0] ?? { tick: 0, numerator: 4, denominator: 4 };
+  for (const ts of sortedTs) {
+    if (ts.tick <= start) activeTs = ts;
+  }
+  const insideTs = sortedTs
+    .filter((ts) => ts.tick > start && ts.tick < end)
+    .map((ts) => ({ ...ts, tick: ts.tick - start }));
+  song.timeSignatures = [{ ...activeTs, tick: 0 }, ...insideTs];
+
+  song.totalTicks = computeTotalTicks(song.tracks, song.ppq);
+  return song;
 }
 
 export function createEmptySong(bpm = 120, ppq = 480): MidiSong {

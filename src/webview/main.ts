@@ -1,5 +1,5 @@
 import { GM_DRUM_NAMES, GM_INSTRUMENTS, midiToNoteName } from '../shared/gmInstruments';
-import { computeTotalTicks, nextId } from '../shared/midiParser';
+import { computeTotalTicks, nextId, trimSongToRange } from '../shared/midiParser';
 import { formatSeconds } from '../shared/tempoMap';
 import {
   HostToWebviewMessage,
@@ -37,6 +37,7 @@ class MidiStudioApp {
 
   private btnPlay!: HTMLButtonElement;
   private btnLoop!: HTMLButtonElement;
+  private btnTrim!: HTMLButtonElement;
   private btnMetronome!: HTMLButtonElement;
   private btnSave!: HTMLButtonElement;
   private btnExportWav!: HTMLButtonElement;
@@ -137,6 +138,7 @@ class MidiStudioApp {
               <option value="0">Off</option>
             </select>
             <button id="btn-quantize" class="btn" aria-label="Quantize notes" title="Quantize to Grid (Q)">${ICONS.quantize}<span class="btn-label-hide-md">Quantize</span></button>
+            <button id="btn-trim" class="btn" aria-label="Trim MIDI to selected range" title="Trim MIDI to Loop Range (drag top of ruler first)">${ICONS.scissors}<span class="btn-label-hide-md">Trim</span></button>
           </div>
 
           <div class="transport-divider"></div>
@@ -227,6 +229,7 @@ class MidiStudioApp {
 
     this.btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
     this.btnLoop = document.getElementById('btn-loop') as HTMLButtonElement;
+    this.btnTrim = document.getElementById('btn-trim') as HTMLButtonElement;
     this.btnMetronome = document.getElementById('btn-metronome') as HTMLButtonElement;
     this.btnSave = document.getElementById('btn-save') as HTMLButtonElement;
     this.btnExportWav = document.getElementById('btn-export-wav') as HTMLButtonElement;
@@ -351,6 +354,24 @@ class MidiStudioApp {
     document.getElementById('btn-quantize')!.addEventListener('click', () => {
       const count = this.pianoRoll.quantizeSelected();
       this.showToast(count > 0 ? `Quantized ${count} note${count > 1 ? 's' : ''}` : 'Already quantized to grid');
+    });
+
+    this.btnTrim.addEventListener('click', () => {
+      if (!this.song) return;
+      if (!this.player.loopEnabled || this.player.loopEndTick <= this.player.loopStartTick) {
+        this.showToast('Drag the top of the ruler to select a range to trim');
+        return;
+      }
+      const start = this.player.loopStartTick;
+      const end = this.player.loopEndTick;
+      this.player.stop();
+      trimSongToRange(this.song, start, end);
+      this.player.loopEnabled = false;
+      this.player.loopStartTick = 0;
+      this.player.loopEndTick = this.song.totalTicks;
+      this.commitEdit('Trim MIDI to range');
+      this.pianoRoll.fitView();
+      this.showToast('Trimmed to range — press Save to write file');
     });
 
     this.btnToolSelect.addEventListener('click', () => this.setTool('select'));
