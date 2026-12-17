@@ -12,6 +12,93 @@ export interface PianoRollCallbacks {
   onActiveTrackChange: (trackId: string) => void;
 }
 
+interface CanvasTheme {
+  bgRoot: string;
+  bgPanel: string;
+  rowWhite: string;
+  rowBlack: string;
+  barAltOverlay: string;
+  rowHoverOverlay: string;
+  rowSep: string;
+  rowOctaveSep: string;
+  barLine: string;
+  beatLine: string;
+  subLine: string;
+  borderStrong: string;
+  rulerText: string;
+  mutedText: string;
+  keyWhite: string;
+  keyBlack: string;
+  keyBlackHighlight: string;
+  keyLabel: string;
+  drumBg: string;
+  drumNamedBg: string;
+  drumText: string;
+  minimapBg: string;
+  minimapLens: string;
+  minimapLensBorder: string;
+  playhead: string;
+  selectionStroke: string;
+}
+
+const DARK_THEME: CanvasTheme = {
+  bgRoot: '#121419',
+  bgPanel: '#181b22',
+  rowWhite: '#171a21',
+  rowBlack: '#111318',
+  barAltOverlay: 'rgba(255, 255, 255, 0.022)',
+  rowHoverOverlay: 'rgba(245, 166, 35, 0.065)',
+  rowSep: 'rgba(255, 255, 255, 0.032)',
+  rowOctaveSep: 'rgba(255, 255, 255, 0.12)',
+  barLine: 'rgba(255, 255, 255, 0.14)',
+  beatLine: 'rgba(255, 255, 255, 0.055)',
+  subLine: 'rgba(255, 255, 255, 0.025)',
+  borderStrong: 'rgba(255, 255, 255, 0.13)',
+  rulerText: '#c5ccd9',
+  mutedText: '#757f94',
+  keyWhite: '#eae7df',
+  keyBlack: '#1d2129',
+  keyBlackHighlight: '#323846',
+  keyLabel: '#4a5160',
+  drumBg: '#161920',
+  drumNamedBg: '#212632',
+  drumText: '#bcc4d4',
+  minimapBg: '#101217',
+  minimapLens: 'rgba(245, 166, 35, 0.12)',
+  minimapLensBorder: 'rgba(245, 166, 35, 0.72)',
+  playhead: '#f5a623',
+  selectionStroke: '#ffffff',
+};
+
+const LIGHT_THEME: CanvasTheme = {
+  bgRoot: '#edf0f5',
+  bgPanel: '#f7f8fa',
+  rowWhite: '#f8f9fb',
+  rowBlack: '#eef1f6',
+  barAltOverlay: 'rgba(15, 23, 42, 0.028)',
+  rowHoverOverlay: 'rgba(217, 130, 11, 0.09)',
+  rowSep: 'rgba(15, 23, 42, 0.055)',
+  rowOctaveSep: 'rgba(15, 23, 42, 0.18)',
+  barLine: 'rgba(15, 23, 42, 0.18)',
+  beatLine: 'rgba(15, 23, 42, 0.08)',
+  subLine: 'rgba(15, 23, 42, 0.04)',
+  borderStrong: 'rgba(15, 23, 42, 0.16)',
+  rulerText: '#333d4f',
+  mutedText: '#6d788e',
+  keyWhite: '#ffffff',
+  keyBlack: '#29303d',
+  keyBlackHighlight: '#414b5e',
+  keyLabel: '#596479',
+  drumBg: '#eef1f6',
+  drumNamedBg: '#ffffff',
+  drumText: '#323b4c',
+  minimapBg: '#e7ebf2',
+  minimapLens: 'rgba(217, 130, 11, 0.14)',
+  minimapLensBorder: 'rgba(217, 130, 11, 0.85)',
+  playhead: '#d9820b',
+  selectionStroke: '#141923',
+};
+
 type DragState =
   | { kind: 'none' }
   | { kind: 'scrub' }
@@ -40,7 +127,7 @@ type DragState =
     };
 
 export class PianoRollView {
-  private readonly pianoWidth = 76;
+  private readonly pianoWidth = 78;
   private readonly rulerHeight = 32;
   private readonly totalPitches = 128;
 
@@ -61,33 +148,45 @@ export class PianoRollView {
   private drag: DragState = { kind: 'none' };
   private velocityDragging = false;
   private velocityChanged = false;
+  private minimapDragging = false;
   private hoverNoteId: string | null = null;
+  private hoverMidi: number | null = null;
   private lastDefaultDurationTicks = 240;
 
   private mainCtx: CanvasRenderingContext2D;
   private velCtx: CanvasRenderingContext2D;
+  private mapCtx: CanvasRenderingContext2D;
   private width = 800;
   private height = 500;
   private velWidth = 800;
   private velHeight = 84;
+  private mapWidth = 800;
+  private mapHeight = 36;
   private dpr = window.devicePixelRatio || 1;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly velocityCanvas: HTMLCanvasElement,
+    private readonly minimapCanvas: HTMLCanvasElement,
     private readonly player: MidiPlayer,
     private readonly callbacks: PianoRollCallbacks
   ) {
     const mCtx = canvas.getContext('2d');
     const vCtx = velocityCanvas.getContext('2d');
-    if (!mCtx || !vCtx) {
+    const mpCtx = minimapCanvas.getContext('2d');
+    if (!mCtx || !vCtx || !mpCtx) {
       throw new Error('Could not initialize 2D canvas context');
     }
     this.mainCtx = mCtx;
     this.velCtx = vCtx;
+    this.mapCtx = mpCtx;
 
     this.bindEvents();
     this.resize();
+  }
+
+  private getTheme(): CanvasTheme {
+    return document.body.classList.contains('vscode-light') ? LIGHT_THEME : DARK_THEME;
   }
 
   public setSong(song: MidiSong, preserveViewport: boolean): void {
@@ -96,7 +195,6 @@ export class PianoRollView {
       this.activeTrackId = song.tracks[0]?.id ?? null;
     }
 
-    // Prune stale selections
     const validIds = new Set<string>();
     for (const t of song.tracks) {
       for (const n of t.notes) validIds.add(n.id);
@@ -146,6 +244,16 @@ export class PianoRollView {
       this.velocityCanvas.height = Math.floor(this.velHeight * this.dpr);
       this.velocityCanvas.style.width = `${this.velWidth}px`;
       this.velocityCanvas.style.height = `${this.velHeight}px`;
+    }
+
+    const mpRect = this.minimapCanvas.parentElement?.getBoundingClientRect();
+    if (mpRect && mpRect.width > 0 && mpRect.height > 0) {
+      this.mapWidth = Math.floor(mpRect.width);
+      this.mapHeight = Math.floor(mpRect.height);
+      this.minimapCanvas.width = Math.floor(this.mapWidth * this.dpr);
+      this.minimapCanvas.height = Math.floor(this.mapHeight * this.dpr);
+      this.minimapCanvas.style.width = `${this.mapWidth}px`;
+      this.minimapCanvas.style.height = `${this.mapHeight}px`;
     }
 
     this.clampScroll();
@@ -310,12 +418,16 @@ export class PianoRollView {
 
   public render(): void {
     this.updateAutoFollow();
-    this.renderMainCanvas();
-    this.renderVelocityCanvas();
+    const theme = this.getTheme();
+    this.renderMinimapCanvas(theme);
+    this.renderMainCanvas(theme);
+    this.renderVelocityCanvas(theme);
   }
 
   private updateAutoFollow(): void {
-    if (!this.followPlayhead || !this.player.getIsPlaying() || this.drag.kind !== 'none') return;
+    if (!this.followPlayhead || !this.player.getIsPlaying() || this.drag.kind !== 'none' || this.minimapDragging) {
+      return;
+    }
     const tick = this.player.getCurrentTick();
     const x = this.tickToX(tick);
     const rightBound = this.width - 72;
@@ -370,12 +482,17 @@ export class PianoRollView {
     this.scrollY = Math.max(0, Math.min(maxScrollY, this.scrollY));
   }
 
+  private getMinimapSpanTicks(): number {
+    if (!this.song) return 1920;
+    const visibleEnd = this.xToTick(this.width);
+    return Math.max(this.song.ppq * 8, this.song.totalTicks + this.song.ppq, visibleEnd);
+  }
+
   // ── Hit Testing ─────────────────────────────────────────────────
 
   private hitTestNote(x: number, y: number): { track: MidiTrack; note: MidiNote; onResizeEdge: boolean } | null {
     if (!this.song || x < this.pianoWidth || y < this.rulerHeight) return null;
 
-    // Prioritize active track first, then other visible tracks in reverse order
     const orderedTracks = [...this.song.tracks].sort((a, b) => {
       if (a.id === this.activeTrackId) return -1;
       if (b.id === this.activeTrackId) return 1;
@@ -399,15 +516,116 @@ export class PianoRollView {
     return null;
   }
 
+  // ── Minimap Canvas Rendering ────────────────────────────────────
+
+  private renderMinimapCanvas(theme: CanvasTheme): void {
+    const ctx = this.mapCtx;
+    if (this.mapHeight < 12) return;
+
+    ctx.save();
+    ctx.scale(this.dpr, this.dpr);
+
+    ctx.fillStyle = theme.minimapBg;
+    ctx.fillRect(0, 0, this.mapWidth, this.mapHeight);
+
+    // Left label gutter aligned with piano width
+    ctx.fillStyle = theme.bgPanel;
+    ctx.fillRect(0, 0, this.pianoWidth, this.mapHeight);
+    ctx.strokeStyle = theme.borderStrong;
+    ctx.beginPath();
+    ctx.moveTo(this.pianoWidth + 0.5, 0);
+    ctx.lineTo(this.pianoWidth + 0.5, this.mapHeight);
+    ctx.stroke();
+
+    ctx.fillStyle = theme.mutedText;
+    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Overview', this.pianoWidth / 2, this.mapHeight / 2);
+
+    if (!this.song) {
+      ctx.restore();
+      return;
+    }
+
+    const areaX = this.pianoWidth;
+    const areaW = Math.max(10, this.mapWidth - areaX);
+    const spanTicks = this.getMinimapSpanTicks();
+
+    // Find pitch bounds for crisp vertical fit
+    let minMidi = 127;
+    let maxMidi = 0;
+    for (const t of this.song.tracks) {
+      for (const n of t.notes) {
+        if (n.midi < minMidi) minMidi = n.midi;
+        if (n.midi > maxMidi) maxMidi = n.midi;
+      }
+    }
+    if (minMidi >= maxMidi) {
+      minMidi = 36;
+      maxMidi = 84;
+    }
+    const pitchSpan = Math.max(12, maxMidi - minMidi + 6);
+    const padY = 5;
+    const drawH = Math.max(4, this.mapHeight - padY * 2 - 2);
+
+    // Draw notes
+    const anySolo = this.song.tracks.some((t) => t.solo);
+    for (const track of this.song.tracks) {
+      const audible = !track.muted && (!anySolo || track.solo);
+      ctx.fillStyle = track.color;
+      ctx.globalAlpha = !audible ? 0.18 : track.id === this.activeTrackId ? 0.92 : 0.48;
+      for (const note of track.notes) {
+        const nx = areaX + (note.startTick / spanTicks) * areaW;
+        const nw = Math.max(1.5, (note.durationTicks / spanTicks) * areaW);
+        const normY = Math.max(0, Math.min(1, 1 - (note.midi - minMidi + 3) / pitchSpan));
+        const ny = padY + normY * drawH;
+        ctx.fillRect(nx, ny, nw, 2);
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Loop highlight on minimap
+    if (this.player.loopEnabled && this.player.loopEndTick > this.player.loopStartTick) {
+      const lx1 = areaX + (this.player.loopStartTick / spanTicks) * areaW;
+      const lx2 = areaX + (this.player.loopEndTick / spanTicks) * areaW;
+      ctx.fillStyle = theme.playhead;
+      ctx.fillRect(lx1, 0, Math.max(2, lx2 - lx1), 2.5);
+    }
+
+    // Current viewport lens
+    const viewStartTick = this.xToTick(this.pianoWidth);
+    const viewEndTick = this.xToTick(this.width);
+    const vx1 = areaX + Math.max(0, viewStartTick / spanTicks) * areaW;
+    const vx2 = areaX + Math.min(1, viewEndTick / spanTicks) * areaW;
+    const vw = Math.max(14, vx2 - vx1);
+
+    ctx.fillStyle = theme.minimapLens;
+    ctx.fillRect(vx1, 1, vw, this.mapHeight - 2);
+    ctx.strokeStyle = theme.minimapLensBorder;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.floor(vx1) + 0.5, 1.5, Math.max(12, Math.floor(vw) - 1), this.mapHeight - 3);
+
+    // Playhead line
+    const playX = areaX + (this.player.getCurrentTick() / spanTicks) * areaW;
+    ctx.strokeStyle = theme.playhead;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(Math.floor(playX) + 0.5, 0);
+    ctx.lineTo(Math.floor(playX) + 0.5, this.mapHeight);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   // ── Main Canvas Rendering ───────────────────────────────────────
 
-  private renderMainCanvas(): void {
+  private renderMainCanvas(theme: CanvasTheme): void {
     const ctx = this.mainCtx;
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Clear background
-    ctx.fillStyle = '#14161a';
+    ctx.fillStyle = theme.bgRoot;
     ctx.fillRect(0, 0, this.width, this.height);
 
     const playheadTick = this.player.getCurrentTick();
@@ -419,12 +637,12 @@ export class PianoRollView {
     ctx.rect(this.pianoWidth, this.rulerHeight, this.width - this.pianoWidth, this.height - this.rulerHeight);
     ctx.clip();
 
-    this.drawGridRows(ctx);
-    this.drawGridColumns(ctx);
-    this.drawLoopOverlay(ctx);
-    this.drawNotes(ctx, playheadTick);
+    this.drawGridRows(ctx, theme);
+    this.drawGridColumns(ctx, theme);
+    this.drawLoopOverlay(ctx, theme);
+    this.drawNotes(ctx, theme, playheadTick);
     this.drawMarquee(ctx);
-    this.drawPlayheadLine(ctx, playheadTick);
+    this.drawPlayheadLine(ctx, theme, playheadTick);
 
     ctx.restore();
 
@@ -433,7 +651,7 @@ export class PianoRollView {
     ctx.beginPath();
     ctx.rect(0, this.rulerHeight, this.pianoWidth, this.height - this.rulerHeight);
     ctx.clip();
-    this.drawPianoKeys(ctx, activePitches);
+    this.drawPianoKeys(ctx, theme, activePitches);
     ctx.restore();
 
     // 3. Top Time Ruler
@@ -441,13 +659,13 @@ export class PianoRollView {
     ctx.beginPath();
     ctx.rect(this.pianoWidth, 0, this.width - this.pianoWidth, this.rulerHeight);
     ctx.clip();
-    this.drawTimeRuler(ctx, playheadTick);
+    this.drawTimeRuler(ctx, theme);
     ctx.restore();
 
     // 4. Top-Left Corner Cap
-    ctx.fillStyle = '#1a1d23';
+    ctx.fillStyle = theme.bgPanel;
     ctx.fillRect(0, 0, this.pianoWidth, this.rulerHeight);
-    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    ctx.strokeStyle = theme.borderStrong;
     ctx.beginPath();
     ctx.moveTo(this.pianoWidth + 0.5, 0);
     ctx.lineTo(this.pianoWidth + 0.5, this.height);
@@ -456,27 +674,45 @@ export class PianoRollView {
     ctx.stroke();
 
     const activeTrack = this.getActiveTrack();
-    ctx.fillStyle = '#7e8798';
+    ctx.fillStyle = theme.mutedText;
     ctx.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(activeTrack?.isDrum ? 'DRUMS' : 'KEYS', this.pianoWidth / 2, this.rulerHeight / 2);
+    ctx.fillText(activeTrack?.isDrum ? 'Drums' : 'Pitch', this.pianoWidth / 2, this.rulerHeight / 2);
+
+    // 5. Playhead cap marker (drawn unclipped across the ruler seam so Bar 1 is crisp)
+    const px = this.tickToX(playheadTick);
+    if (px >= this.pianoWidth - 2 && px <= this.width + 6) {
+      ctx.fillStyle = theme.playhead;
+      ctx.beginPath();
+      ctx.moveTo(px - 5.5, 7);
+      ctx.lineTo(px + 5.5, 7);
+      ctx.lineTo(px + 5.5, 15);
+      ctx.lineTo(px, 23);
+      ctx.lineTo(px - 5.5, 15);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     ctx.restore();
   }
 
-  private drawGridRows(ctx: CanvasRenderingContext2D): void {
+  private drawGridRows(ctx: CanvasRenderingContext2D, theme: CanvasTheme): void {
     const topMidi = Math.min(127, this.yToMidi(this.rulerHeight) + 1);
     const botMidi = Math.max(0, this.yToMidi(this.height) - 1);
 
     for (let midi = botMidi; midi <= topMidi; midi++) {
       const y = this.midiToY(midi);
       const black = isBlackKey(midi);
-      ctx.fillStyle = black ? '#121418' : '#181b21';
+      ctx.fillStyle = black ? theme.rowBlack : theme.rowWhite;
       ctx.fillRect(this.pianoWidth, y, this.width - this.pianoWidth, this.rowHeight);
 
-      // Subtle row separator; brighter line below every C
-      ctx.strokeStyle = midi % 12 === 0 ? 'rgba(255,255,255,0.11)' : 'rgba(255,255,255,0.035)';
+      if (this.hoverMidi === midi) {
+        ctx.fillStyle = theme.rowHoverOverlay;
+        ctx.fillRect(this.pianoWidth, y, this.width - this.pianoWidth, this.rowHeight);
+      }
+
+      ctx.strokeStyle = midi % 12 === 0 ? theme.rowOctaveSep : theme.rowSep;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(this.pianoWidth, Math.floor(y + this.rowHeight) + 0.5);
@@ -485,7 +721,7 @@ export class PianoRollView {
     }
   }
 
-  private drawGridColumns(ctx: CanvasRenderingContext2D): void {
+  private drawGridColumns(ctx: CanvasRenderingContext2D, theme: CanvasTheme): void {
     const tempoMap = this.player.getTempoMap();
     if (!tempoMap || !this.song) return;
 
@@ -496,17 +732,23 @@ export class PianoRollView {
 
     for (const b of bars) {
       const barX = Math.floor(this.tickToX(b.tick)) + 0.5;
-      // Bar line
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      const barW = b.ticksPerBar * this.pxPerTick;
+
+      // Subtle alternating bar shading for musical bar legibility
+      if (b.bar % 2 === 0) {
+        ctx.fillStyle = theme.barAltOverlay;
+        ctx.fillRect(barX, this.rulerHeight, barW, this.height - this.rulerHeight);
+      }
+
+      ctx.strokeStyle = theme.barLine;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(barX, this.rulerHeight);
       ctx.lineTo(barX, this.height);
       ctx.stroke();
 
-      // Beat lines
       if (b.ticksPerBeat * this.pxPerTick >= 14) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.055)';
+        ctx.strokeStyle = theme.beatLine;
         for (let beat = 1; beat < b.numerator; beat++) {
           const bx = Math.floor(this.tickToX(b.tick + beat * b.ticksPerBeat)) + 0.5;
           ctx.beginPath();
@@ -516,9 +758,8 @@ export class PianoRollView {
         }
       }
 
-      // Snap subdivision lines
       if (snapStep > 0 && snapStep < b.ticksPerBeat && snapStep * this.pxPerTick >= 12) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.025)';
+        ctx.strokeStyle = theme.subLine;
         for (let t = b.tick + snapStep; t < b.tick + b.ticksPerBar; t += snapStep) {
           if ((t - b.tick) % b.ticksPerBeat === 0) continue;
           const sx = Math.floor(this.tickToX(t)) + 0.5;
@@ -531,14 +772,15 @@ export class PianoRollView {
     }
   }
 
-  private drawLoopOverlay(ctx: CanvasRenderingContext2D): void {
+  private drawLoopOverlay(ctx: CanvasRenderingContext2D, theme: CanvasTheme): void {
     if (!this.player.loopEnabled || this.player.loopEndTick <= this.player.loopStartTick) return;
     const x1 = this.tickToX(this.player.loopStartTick);
     const x2 = this.tickToX(this.player.loopEndTick);
-    ctx.fillStyle = 'rgba(245, 166, 35, 0.055)';
+    ctx.fillStyle = 'rgba(245, 166, 35, 0.06)';
     ctx.fillRect(x1, this.rulerHeight, x2 - x1, this.height - this.rulerHeight);
 
-    ctx.strokeStyle = 'rgba(245, 166, 35, 0.35)';
+    ctx.strokeStyle = theme.playhead;
+    ctx.globalAlpha = 0.45;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(Math.floor(x1) + 0.5, this.rulerHeight);
@@ -546,16 +788,16 @@ export class PianoRollView {
     ctx.moveTo(Math.floor(x2) + 0.5, this.rulerHeight);
     ctx.lineTo(Math.floor(x2) + 0.5, this.height);
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
-  private drawNotes(ctx: CanvasRenderingContext2D, playheadTick: number): void {
+  private drawNotes(ctx: CanvasRenderingContext2D, theme: CanvasTheme, playheadTick: number): void {
     if (!this.song) return;
     const minTick = this.xToTick(this.pianoWidth) - 200;
     const maxTick = this.xToTick(this.width) + 200;
     const playing = this.player.getIsPlaying();
     const anySolo = this.song.tracks.some((t) => t.solo);
 
-    // Draw background tracks first, active track on top
     const tracks = [...this.song.tracks].sort((a, b) => {
       if (a.id === this.activeTrackId) return 1;
       if (b.id === this.activeTrackId) return -1;
@@ -565,7 +807,7 @@ export class PianoRollView {
     for (const track of tracks) {
       const isActiveTrack = track.id === this.activeTrackId;
       const audible = !track.muted && (!anySolo || track.solo);
-      const baseAlpha = !audible ? 0.18 : isActiveTrack ? 0.94 : 0.42;
+      const baseAlpha = !audible ? 0.16 : isActiveTrack ? 0.96 : 0.36;
 
       for (const note of track.notes) {
         if (note.startTick + note.durationTicks < minTick) continue;
@@ -576,51 +818,62 @@ export class PianoRollView {
 
         const x = this.tickToX(note.startTick);
         const w = Math.max(4, note.durationTicks * this.pxPerTick);
-        const h = Math.max(4, this.rowHeight - 2);
+        const h = Math.max(5, this.rowHeight - 2);
         const ny = y + 1;
+        const rad = Math.min(3.5, h / 3);
 
         const isSelected = this.selectedNoteIds.has(note.id);
         const isPlayingNote =
           playing && audible && note.startTick <= playheadTick && note.startTick + note.durationTicks > playheadTick;
         const isHovered = note.id === this.hoverNoteId;
 
-        const velFactor = 0.55 + (note.velocity / 127) * 0.45;
+        const velNorm = Math.max(0.08, Math.min(1, note.velocity / 127));
         ctx.save();
-        ctx.globalAlpha = isSelected || isPlayingNote ? 1 : baseAlpha * velFactor;
+        ctx.globalAlpha = isSelected || isPlayingNote ? 1 : baseAlpha * (0.58 + velNorm * 0.42);
 
-        // Note body
-        this.roundRect(ctx, x, ny, w, h, Math.min(3, h / 3));
-        ctx.fillStyle = isPlayingNote ? '#fff1d0' : track.color;
+        // Main rounded note pill
+        this.roundRect(ctx, x, ny, w, h, rad);
+        ctx.fillStyle = isPlayingNote ? '#fff3d4' : track.color;
         ctx.fill();
 
-        // Top highlight edge
-        ctx.fillStyle = 'rgba(255,255,255,0.22)';
-        ctx.fillRect(x + 1, ny, Math.max(0, w - 2), 1.5);
+        // Crisp top specular highlight
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.fillRect(x + 1.5, ny + 0.5, Math.max(0, w - 3), 1.5);
 
-        // Selection or hover border
+        // Subtle inner velocity bar along bottom edge of active track notes
+        const showVelStrip = isActiveTrack && w >= 10 && h >= 12 && !isPlayingNote;
+        if (showVelStrip) {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+          ctx.fillRect(x + 1.5, ny + h - 2.2, Math.max(0, w - 3), 1.5);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+          ctx.fillRect(x + 1.5, ny + h - 2.2, Math.max(0, (w - 3) * velNorm), 1.5);
+        }
+
+        // Selection / hover stroke
         if (isSelected) {
           ctx.lineWidth = 1.5;
-          ctx.strokeStyle = '#ffffff';
-          this.roundRect(ctx, x + 0.5, ny + 0.5, Math.max(2, w - 1), h - 1, Math.min(3, h / 3));
+          ctx.strokeStyle = theme.selectionStroke;
+          this.roundRect(ctx, x + 0.5, ny + 0.5, Math.max(2, w - 1), h - 1, rad);
           ctx.stroke();
         } else if (isHovered && isActiveTrack) {
           ctx.lineWidth = 1;
-          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-          this.roundRect(ctx, x + 0.5, ny + 0.5, Math.max(2, w - 1), h - 1, Math.min(3, h / 3));
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+          this.roundRect(ctx, x + 0.5, ny + 0.5, Math.max(2, w - 1), h - 1, rad);
           ctx.stroke();
         }
 
         // Pitch label inside wide notes
-        if (w >= 30 && this.rowHeight >= 13 && (isActiveTrack || isSelected)) {
-          ctx.globalAlpha = isPlayingNote ? 0.95 : 0.9;
-          ctx.fillStyle = isPlayingNote ? '#14161a' : '#0f1216';
-          ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        if (w >= 28 && this.rowHeight >= 13 && (isActiveTrack || isSelected)) {
+          ctx.globalAlpha = 0.92;
+          ctx.fillStyle = '#0d1015';
+          ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           const label = track.isDrum
             ? (GM_DRUM_NAMES[note.midi]?.split(' ')[0] ?? midiToNoteName(note.midi))
             : midiToNoteName(note.midi);
-          ctx.fillText(label, x + 4, ny + h / 2 + 0.5, w - 7);
+          const textY = showVelStrip ? ny + (h - 2) / 2 : ny + h / 2;
+          ctx.fillText(label, x + 4.5, textY, w - 8);
         }
 
         ctx.restore();
@@ -635,16 +888,16 @@ export class PianoRollView {
     const w = Math.abs(this.drag.currX - this.drag.startX);
     const h = Math.abs(this.drag.currY - this.drag.startY);
     ctx.fillStyle = 'rgba(78, 168, 222, 0.16)';
-    ctx.strokeStyle = 'rgba(78, 168, 222, 0.85)';
+    ctx.strokeStyle = 'rgba(78, 168, 222, 0.88)';
     ctx.lineWidth = 1;
     ctx.fillRect(x, y, w, h);
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);
   }
 
-  private drawPlayheadLine(ctx: CanvasRenderingContext2D, playheadTick: number): void {
+  private drawPlayheadLine(ctx: CanvasRenderingContext2D, theme: CanvasTheme, playheadTick: number): void {
     const x = Math.floor(this.tickToX(playheadTick)) + 0.5;
     if (x < this.pianoWidth || x > this.width) return;
-    ctx.strokeStyle = '#f5a623';
+    ctx.strokeStyle = theme.playhead;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(x, this.rulerHeight);
@@ -652,7 +905,11 @@ export class PianoRollView {
     ctx.stroke();
   }
 
-  private drawPianoKeys(ctx: CanvasRenderingContext2D, activePitches: Map<number, string>): void {
+  private drawPianoKeys(
+    ctx: CanvasRenderingContext2D,
+    theme: CanvasTheme,
+    activePitches: Map<number, string>
+  ): void {
     const topMidi = Math.min(127, this.yToMidi(this.rulerHeight) + 1);
     const botMidi = Math.max(0, this.yToMidi(this.height) - 1);
     const activeTrack = this.getActiveTrack();
@@ -662,24 +919,30 @@ export class PianoRollView {
       const y = this.midiToY(midi);
       const black = isBlackKey(midi);
       const glowColor = activePitches.get(midi);
+      const isHovered = this.hoverMidi === midi;
 
       if (isDrum) {
         const drumName = GM_DRUM_NAMES[midi];
-        ctx.fillStyle = glowColor ? glowColor : drumName ? '#222630' : '#181a20';
+        ctx.fillStyle = glowColor ? glowColor : drumName ? theme.drumNamedBg : theme.drumBg;
         ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
 
-        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        if (isHovered && !glowColor) {
+          ctx.fillStyle = theme.rowHoverOverlay;
+          ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
+        }
+
+        ctx.strokeStyle = theme.rowSep;
         ctx.beginPath();
         ctx.moveTo(0, Math.floor(y + this.rowHeight) + 0.5);
         ctx.lineTo(this.pianoWidth, Math.floor(y + this.rowHeight) + 0.5);
         ctx.stroke();
 
         if (drumName && this.rowHeight >= 11) {
-          ctx.fillStyle = glowColor ? '#121418' : '#b7becb';
+          ctx.fillStyle = glowColor ? '#101318' : theme.drumText;
           ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
-          ctx.fillText(drumName, this.pianoWidth - 5, y + this.rowHeight / 2, this.pianoWidth - 8);
+          ctx.fillText(drumName, this.pianoWidth - 6, y + this.rowHeight / 2, this.pianoWidth - 10);
         }
         continue;
       }
@@ -689,56 +952,63 @@ export class PianoRollView {
         ctx.fillStyle = glowColor;
         ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
       } else if (black) {
-        ctx.fillStyle = '#e2dfd7';
+        ctx.fillStyle = theme.keyWhite;
         ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
-        ctx.fillStyle = '#20242c';
-        ctx.fillRect(0, y + 0.5, this.pianoWidth * 0.64, this.rowHeight - 1);
+
+        const bkW = Math.round(this.pianoWidth * 0.62);
+        ctx.fillStyle = theme.keyBlack;
+        ctx.fillRect(0, y + 0.5, bkW, this.rowHeight - 1);
+        // Subtle bevel highlight on black key tip
+        ctx.fillStyle = theme.keyBlackHighlight;
+        ctx.fillRect(bkW - 3, y + 1, 2, Math.max(1, this.rowHeight - 2));
       } else {
-        ctx.fillStyle = '#ebe8e0';
+        ctx.fillStyle = theme.keyWhite;
         ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
       }
 
-      // Divider
-      ctx.strokeStyle = midi % 12 === 0 ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.14)';
+      if (isHovered && !glowColor) {
+        ctx.fillStyle = 'rgba(245, 166, 35, 0.22)';
+        ctx.fillRect(0, y, this.pianoWidth, this.rowHeight);
+      }
+
+      ctx.strokeStyle = midi % 12 === 0 ? 'rgba(0, 0, 0, 0.32)' : 'rgba(0, 0, 0, 0.13)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, Math.floor(y + this.rowHeight) + 0.5);
       ctx.lineTo(this.pianoWidth, Math.floor(y + this.rowHeight) + 0.5);
       ctx.stroke();
 
-      // Label C notes (or all white keys if zoomed in vertically)
       if (midi % 12 === 0 || (this.rowHeight >= 22 && !black)) {
-        ctx.fillStyle = glowColor ? '#111317' : '#4a505d';
+        ctx.fillStyle = glowColor ? '#101318' : theme.keyLabel;
         ctx.font = midi % 12 === 0
           ? '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
           : '500 9px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
-        ctx.fillText(midiToNoteName(midi), this.pianoWidth - 5, y + this.rowHeight / 2 + 0.5);
+        ctx.fillText(midiToNoteName(midi), this.pianoWidth - 6, y + this.rowHeight / 2 + 0.5);
       }
     }
   }
 
-  private drawTimeRuler(ctx: CanvasRenderingContext2D, playheadTick: number): void {
-    ctx.fillStyle = '#1a1d23';
+  private drawTimeRuler(ctx: CanvasRenderingContext2D, theme: CanvasTheme): void {
+    ctx.fillStyle = theme.bgPanel;
     ctx.fillRect(this.pianoWidth, 0, this.width - this.pianoWidth, this.rulerHeight);
 
     const tempoMap = this.player.getTempoMap();
     if (!tempoMap) return;
 
-    // Loop bar along top 8px of ruler
+    // Loop bar along top 6px of ruler
     if (this.player.loopEndTick > this.player.loopStartTick) {
       const lx1 = this.tickToX(this.player.loopStartTick);
       const lx2 = this.tickToX(this.player.loopEndTick);
-      ctx.fillStyle = this.player.loopEnabled ? 'rgba(245, 166, 35, 0.85)' : 'rgba(245, 166, 35, 0.25)';
-      ctx.fillRect(lx1, 0, Math.max(2, lx2 - lx1), 6);
+      ctx.fillStyle = this.player.loopEnabled ? theme.playhead : 'rgba(245, 166, 35, 0.25)';
+      ctx.fillRect(lx1, 0, Math.max(2, lx2 - lx1), 5);
     }
 
     const minTick = this.xToTick(this.pianoWidth);
     const maxTick = this.xToTick(this.width);
     const bars = tempoMap.getBarsInRange(minTick, maxTick);
 
-    // Avoid overcrowded bar numbers when zoomed far out
     const approxBarPx = bars.length > 0 ? bars[0].ticksPerBar * this.pxPerTick : 80;
     const labelEvery = approxBarPx < 24 ? 4 : approxBarPx < 44 ? 2 : 1;
 
@@ -748,7 +1018,7 @@ export class PianoRollView {
 
     for (const b of bars) {
       const x = Math.floor(this.tickToX(b.tick)) + 0.5;
-      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.strokeStyle = theme.borderStrong;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(x, 8);
@@ -756,12 +1026,12 @@ export class PianoRollView {
       ctx.stroke();
 
       if ((b.bar - 1) % labelEvery === 0) {
-        ctx.fillStyle = '#c2c8d4';
-        ctx.fillText(String(b.bar), x + 4, 19);
+        ctx.fillStyle = theme.rulerText;
+        ctx.fillText(String(b.bar), x + 5, 19);
       }
 
       if (b.ticksPerBeat * this.pxPerTick >= 22) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.strokeStyle = theme.beatLine;
         for (let beat = 1; beat < b.numerator; beat++) {
           const bx = Math.floor(this.tickToX(b.tick + beat * b.ticksPerBeat)) + 0.5;
           ctx.beginPath();
@@ -771,44 +1041,30 @@ export class PianoRollView {
         }
       }
     }
-
-    // Playhead cap triangle
-    const px = this.tickToX(playheadTick);
-    if (px >= this.pianoWidth - 8 && px <= this.width + 8) {
-      ctx.fillStyle = '#f5a623';
-      ctx.beginPath();
-      ctx.moveTo(px - 6, 8);
-      ctx.lineTo(px + 6, 8);
-      ctx.lineTo(px + 6, 15);
-      ctx.lineTo(px, 24);
-      ctx.lineTo(px - 6, 15);
-      ctx.closePath();
-      ctx.fill();
-    }
   }
 
   // ── Velocity Canvas Rendering ───────────────────────────────────
 
-  private renderVelocityCanvas(): void {
+  private renderVelocityCanvas(theme: CanvasTheme): void {
     const ctx = this.velCtx;
     if (this.velHeight < 16) return;
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    ctx.fillStyle = '#131519';
+    ctx.fillStyle = theme.bgRoot;
     ctx.fillRect(0, 0, this.velWidth, this.velHeight);
 
     // Left scale gutter aligned with piano keyboard
-    ctx.fillStyle = '#181b21';
+    ctx.fillStyle = theme.bgPanel;
     ctx.fillRect(0, 0, this.pianoWidth, this.velHeight);
-    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    ctx.strokeStyle = theme.borderStrong;
     ctx.beginPath();
     ctx.moveTo(this.pianoWidth + 0.5, 0);
     ctx.lineTo(this.pianoWidth + 0.5, this.velHeight);
     ctx.stroke();
 
-    ctx.fillStyle = '#677082';
+    ctx.fillStyle = theme.mutedText;
     ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -816,8 +1072,24 @@ export class PianoRollView {
     ctx.fillText('64', this.pianoWidth - 6, this.velHeight / 2);
     ctx.fillText('0', this.pianoWidth - 6, this.velHeight - 8);
 
-    // Horizontal reference lines
-    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    // Synced vertical bar lines & horizontal midpoint line
+    const tempoMap = this.player.getTempoMap();
+    if (tempoMap) {
+      const minTick = this.xToTick(this.pianoWidth);
+      const maxTick = this.xToTick(this.velWidth);
+      const bars = tempoMap.getBarsInRange(minTick, maxTick);
+      ctx.strokeStyle = theme.barLine;
+      ctx.lineWidth = 1;
+      for (const b of bars) {
+        const bx = Math.floor(this.tickToX(b.tick)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(bx, 0);
+        ctx.lineTo(bx, this.velHeight);
+        ctx.stroke();
+      }
+    }
+
+    ctx.strokeStyle = theme.beatLine;
     ctx.beginPath();
     ctx.moveTo(this.pianoWidth, Math.floor(this.velHeight / 2) + 0.5);
     ctx.lineTo(this.velWidth, Math.floor(this.velHeight / 2) + 0.5);
@@ -846,24 +1118,23 @@ export class PianoRollView {
         const topY = this.velHeight - padBot - barH;
         const selected = this.selectedNoteIds.has(note.id);
 
-        ctx.strokeStyle = selected ? '#ffffff' : activeTrack.color;
-        ctx.globalAlpha = selected ? 1 : 0.78;
+        ctx.strokeStyle = selected ? theme.selectionStroke : activeTrack.color;
+        ctx.globalAlpha = selected ? 1 : 0.82;
         ctx.lineWidth = selected ? 2.5 : 2;
         ctx.beginPath();
         ctx.moveTo(x + 0.5, this.velHeight - padBot);
         ctx.lineTo(x + 0.5, topY);
         ctx.stroke();
 
-        ctx.fillStyle = selected ? '#ffffff' : activeTrack.color;
+        ctx.fillStyle = selected ? theme.selectionStroke : activeTrack.color;
         ctx.beginPath();
         ctx.arc(x + 0.5, topY, selected ? 3.5 : 2.8, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Playhead line in velocity lane
       const px = Math.floor(this.tickToX(this.player.getCurrentTick())) + 0.5;
-      ctx.globalAlpha = 0.85;
-      ctx.strokeStyle = '#f5a623';
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = theme.playhead;
       ctx.lineWidth = 1.25;
       ctx.beginPath();
       ctx.moveTo(px, 0);
@@ -909,8 +1180,24 @@ export class PianoRollView {
     this.canvas.addEventListener('pointerleave', () => {
       if (this.drag.kind === 'none') {
         this.hoverNoteId = null;
+        this.hoverMidi = null;
         this.callbacks.onHoverInfo(null);
       }
+    });
+
+    // Minimap navigation
+    this.minimapCanvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      this.minimapDragging = true;
+      this.applyMinimapPointer(e);
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (this.minimapDragging) {
+        this.applyMinimapPointer(e);
+      }
+    });
+    window.addEventListener('pointerup', () => {
+      this.minimapDragging = false;
     });
 
     // Velocity editing
@@ -936,6 +1223,18 @@ export class PianoRollView {
     });
   }
 
+  private applyMinimapPointer(e: PointerEvent): void {
+    const { x } = this.getCanvasPos(e, this.minimapCanvas);
+    if (x < this.pianoWidth) return;
+    const areaW = Math.max(10, this.mapWidth - this.pianoWidth);
+    const ratio = Math.max(0, Math.min(1, (x - this.pianoWidth) / areaW));
+    const spanTicks = this.getMinimapSpanTicks();
+    const targetCenterTick = ratio * spanTicks;
+    const visibleTicks = (this.width - this.pianoWidth) / this.pxPerTick;
+    this.scrollTick = Math.max(0, targetCenterTick - visibleTicks / 2);
+    this.clampScroll();
+  }
+
   private getCanvasPos(e: PointerEvent | MouseEvent, target: HTMLCanvasElement): { x: number; y: number } {
     const rect = target.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -945,7 +1244,6 @@ export class PianoRollView {
     if (!this.song) return;
     const { x, y } = this.getCanvasPos(e, this.canvas);
 
-    // Middle-mouse pan
     if (e.button === 1) {
       e.preventDefault();
       this.drag = {
@@ -960,7 +1258,6 @@ export class PianoRollView {
 
     if (e.button !== 0) return;
 
-    // 1. Time Ruler click: scrub or Shift/top-band loop set
     if (y < this.rulerHeight && x >= this.pianoWidth) {
       const tick = this.snapTick(this.xToTick(x), e.altKey);
       if (e.shiftKey || y <= 8) {
@@ -975,7 +1272,6 @@ export class PianoRollView {
       return;
     }
 
-    // 2. Piano Keys click: audition pitch
     if (x < this.pianoWidth && y >= this.rulerHeight) {
       const midi = this.yToMidi(y);
       const track = this.getActiveTrack();
@@ -984,7 +1280,6 @@ export class PianoRollView {
       return;
     }
 
-    // 3. Grid interaction
     if (x >= this.pianoWidth && y >= this.rulerHeight) {
       const hit = this.hitTestNote(x, y);
 
@@ -1075,7 +1370,6 @@ export class PianoRollView {
         return;
       }
 
-      // Empty grid in select mode -> Marquee selection
       if (!e.shiftKey) {
         this.selectedNoteIds.clear();
         this.callbacks.onSelectionChange(0);
@@ -1095,8 +1389,13 @@ export class PianoRollView {
     if (!this.song) return;
     const { x, y } = this.getCanvasPos(e, this.canvas);
 
-    // Hover feedback when idle
     if (this.drag.kind === 'none') {
+      if (x >= 0 && x <= this.width && y >= this.rulerHeight && y <= this.height) {
+        this.hoverMidi = this.yToMidi(y);
+      } else {
+        this.hoverMidi = null;
+      }
+
       if (x >= this.pianoWidth && y >= this.rulerHeight && x <= this.width && y <= this.height) {
         const hit = this.hitTestNote(x, y);
         this.hoverNoteId = hit?.note.id ?? null;
@@ -1128,16 +1427,15 @@ export class PianoRollView {
         this.player.seekTick(this.xToTick(x));
         break;
       }
-
       case 'loop': {
         const t = this.snapTick(this.xToTick(x), e.altKey);
         this.player.loopStartTick = Math.min(this.drag.anchorTick, t);
         this.player.loopEndTick = Math.max(this.drag.anchorTick, t);
         break;
       }
-
       case 'keyboard': {
         const midi = this.yToMidi(y);
+        this.hoverMidi = midi;
         if (midi !== this.drag.lastMidi) {
           this.drag.lastMidi = midi;
           const track = this.getActiveTrack();
@@ -1145,7 +1443,6 @@ export class PianoRollView {
         }
         break;
       }
-
       case 'pan': {
         const dx = e.clientX - this.drag.startX;
         const dy = e.clientY - this.drag.startY;
@@ -1154,7 +1451,6 @@ export class PianoRollView {
         this.clampScroll();
         break;
       }
-
       case 'marquee': {
         this.drag.currX = x;
         this.drag.currY = y;
@@ -1182,13 +1478,13 @@ export class PianoRollView {
         this.callbacks.onSelectionChange(this.selectedNoteIds.size);
         break;
       }
-
       case 'move': {
         this.canvas.style.cursor = 'grabbing';
         const rawDeltaTicks = this.xToTick(x) - this.drag.anchorTick;
         const step = e.altKey ? 1 : this.getSnapTicks() || 1;
         const deltaTicks = Math.round(rawDeltaTicks / step) * step;
         const deltaMidi = this.yToMidi(y) - this.drag.anchorMidi;
+        this.hoverMidi = this.yToMidi(y);
 
         let pitchChangedTo: { midi: number; trackId: string } | null = null;
         for (const orig of this.drag.originals.values()) {
@@ -1210,7 +1506,6 @@ export class PianoRollView {
         }
         break;
       }
-
       case 'resize': {
         this.canvas.style.cursor = 'ew-resize';
         const rawDelta = this.xToTick(x) - this.drag.anchorTick;
@@ -1228,7 +1523,6 @@ export class PianoRollView {
         }
         break;
       }
-
       case 'draw': {
         const endTick = this.snapTick(this.xToTick(x), e.altKey);
         const minDur = Math.max(30, this.getSnapTicks() || 60);
@@ -1256,7 +1550,7 @@ export class PianoRollView {
       finished.track.notes.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
       this.callbacks.onCommitEdit('Add note');
     } else if (finished.kind === 'loop') {
-      if (this.player.loopEndTick - this.player.loopStartTick < (this.song.ppq / 2)) {
+      if (this.player.loopEndTick - this.player.loopStartTick < this.song.ppq / 2) {
         this.player.loopEnabled = false;
       }
     }
@@ -1269,7 +1563,6 @@ export class PianoRollView {
 
     const hit = this.hitTestNote(x, y);
     if (hit) {
-      // Double-click existing note deletes it
       hit.track.notes = hit.track.notes.filter((n) => n.id !== hit.note.id);
       this.selectedNoteIds.delete(hit.note.id);
       this.callbacks.onSelectionChange(this.selectedNoteIds.size);
