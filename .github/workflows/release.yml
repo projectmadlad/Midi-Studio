@@ -45,7 +45,13 @@ jobs:
           generate_release_notes: true
 
       - name: Publish to VS Code Marketplace (OIDC Trusted Publishing)
-        run: npx @vscode/vsce publish --oidc --no-dependencies
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if curl -sf "https://marketplace.visualstudio.com/items?itemName=projectmadlad.midi-studio" | grep -q "\"Version\":\"${VERSION}\""; then
+            echo "Version ${VERSION} is already published on VS Code Marketplace; skipping."
+          else
+            npx @vscode/vsce publish --oidc --no-dependencies --skip-duplicate
+          fi
 
       - name: Publish to Open VSX Registry
         env:
