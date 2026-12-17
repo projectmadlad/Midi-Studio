@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -25,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -43,9 +44,8 @@ jobs:
           files: midi-studio-*.vsix
           generate_release_notes: true
 
-      - name: Publish to VS Code Marketplace
-        if: ${{ secrets.VSCE_PAT != '' }}
-        run: npm run publish:vsce -- -p "${{ secrets.VSCE_PAT }}"
+      - name: Publish to VS Code Marketplace (OIDC Trusted Publishing)
+        run: npx @vscode/vsce publish --oidc --no-dependencies
 
       - name: Publish to Open VSX Registry
         if: ${{ secrets.OVSX_PAT != '' }}
