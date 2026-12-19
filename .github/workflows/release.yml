@@ -53,12 +53,11 @@ jobs:
             npx @vscode/vsce publish --oidc --no-dependencies --skip-duplicate
           fi
 
-      - name: Publish to Open VSX Registry
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      - name: Publish to Open VSX Registry (OIDC Trusted Publishing)
         run: |
-          if [ -n "$OVSX_PAT" ]; then
-            npm run publish:ovsx -- -p "$OVSX_PAT"
+          VERSION=$(node -p "require('./package.json').version")
+          if curl -sf "https://open-vsx.org/api/projectmadlad/midi-studio/${VERSION}" > /dev/null; then
+            echo "Version ${VERSION} is already published on Open VSX; skipping."
           else
-            echo "OVSX_PAT secret not set; skipping Open VSX publish."
+            npx ovsx publish "midi-studio-${VERSION}.vsix" --trusted-publishing
           fi
